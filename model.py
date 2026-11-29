@@ -57,6 +57,26 @@ def _tools_anthropic(tools):
 
 
 class Client:
+    def _parts(self, content):
+        """Leave plain text alone; convert image parts for this wire format."""
+        if isinstance(content, str) or not isinstance(content, (list, tuple)):
+            return content
+        out = []
+        for part in content:
+            if not isinstance(part, dict):
+                out.append({"type": "text", "text": str(part)})
+            elif part.get("type") == "image":
+                b64, mt = part.get("b64", ""), part.get("media_type", "image/png")
+                if self.flavour == "anthropic":
+                    out.append({"type": "image", "source": {
+                        "type": "base64", "media_type": mt, "data": b64}})
+                else:
+                    out.append({"type": "image_url", "image_url": {
+                        "url": f"data:{mt};base64,{b64}"}})
+            else:
+                out.append({"type": "text", "text": str(part.get("text", ""))})
+        return out
+
     def __init__(self):
         self.model = os.environ.get("MODEL_NAME", "")
         if os.environ.get("ANTHROPIC_BASE_URL"):
@@ -87,7 +107,14 @@ class Client:
                             "authorization": f"Bearer {key}"}
 
     def chat(self, messages, tools, max_tokens=8192):
-        """Returns {text, tool_calls:[{id,name,args}], usage:{in,out}}."""
+        """Returns {text, tool_calls:[{id,name,args}], usage:{in,out}}.
+
+        A message's content is normally a string. It may instead be a list of
+        parts, each {"type": "text", "text": ...} or {"type": "image",
+        "media_type": ..., "b64": ...}, which _parts translates into whichever
+        wire format this endpoint speaks.
+        """
+        messages = [dict(m, content=self._parts(m["content"])) for m in messages]
         if self.flavour == "anthropic":
             system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
             conv = [{"role": m["role"], "content": m["content"]}
@@ -156,6 +183,14 @@ TOOLS = [
          "path": {"type": "string", "description": "the deliverable path from your contract"},
          "markdown": {"type": "string", "description": "the entire document"}},
          "required": ["path", "markdown"]}},
+    {"name": "look_at_page", "description":
+        "Render one page of a PDF or Office document and look at it. For scans "
+        "and drawings, where extracting text returns nothing useful because the "
+        "information is in the geometry. Budgeted: a few pages per task.",
+     "schema": {"type": "object", "properties": {
+         "path": {"type": "string"},
+         "page": {"type": "integer", "description": "1-based page number"}},
+         "required": ["path"]}},
     {"name": "http", "description":
         "Call one of the task's app servers (issue tracker, wiki, mail, file store) "
         "listed under app server in your working state. Use it to read project data "

@@ -28,10 +28,12 @@ fall, and scored 0.0.
 """
 from __future__ import annotations
 
-import asyncio, json, os, time
+import asyncio, json, os, re, time
 
 import contract as contract_mod
 import document as document_mod
+import retrieval as retrieval_mod
+import vision as vision_mod
 import gate as gate_mod
 import model as model_mod
 import skeleton as skeleton_mod
@@ -89,6 +91,11 @@ How this harness works, and what it expects of you:
   cost to a first version that is wrong. A document that exists and is partly
   wrong scores; a perfect document you never wrote scores zero. Reading more is
   not progress while the deliverable is still empty.
+- `look_at_page` renders one page of a PDF or Office file and shows it to you.
+  Use it when a text extraction came back empty - that means the file is a scan
+  or a pure drawing, not that the page is blank - and when you need the geometry
+  of a drawing rather than its stray labels. It is budgeted; spend it on sheets
+  that decide something.
 - If your state lists MCP app servers, the project's live systems (issue tracker,
   wiki, mail, file store) are reachable over HTTP from bash at those URLs. Part of
   the evidence you need - and sometimes part of the deliverable itself, such as
@@ -102,6 +109,19 @@ How this harness works, and what it expects of you:
 - State your uncertainty. Never claim a file exists, or a check passed, without
   having actually produced or run it.
 """
+
+
+_EXTRACTORS = ("pdftotext", "pypdf", "PdfReader", "pdfplumber", "fitz")
+
+
+def _scan_note(command, output):
+    """If a text extraction just came back empty, say so and name the way out."""
+    if not any(t in command for t in _EXTRACTORS):
+        return ""
+    m = re.search(r"[^\s'\"]+\.pdf", command, re.I)
+    if not m:
+        return ""
+    return vision_mod.diagnose(m.group(0), output, pages=1)
 
 
 def _cut(result):
@@ -183,6 +203,37 @@ async def _capabilities(session, st):
     _dbg(f"capabilities: {found}")
 
 
+async def _survey(session, st, brief, workdir):
+    """Rank the corpus against the brief before the agent reads anything.
+
+    Never allowed to break a run: any failure here costs the shortlist, not the
+    task. Returns the plan dict, or None.
+    """
+    try:
+        r = await session.exec(
+            f"find {json.dumps(workdir)} -type f "
+            r"\( -iname '*.pdf' -o -iname '*.doc*' -o -iname '*.xls*' -o -iname '*.csv' "
+            r"-o -iname '*.eml' -o -iname '*.msg' -o -iname '*.dxf' -o -iname '*.dwg' "
+            r"-o -iname '*.ifc' -o -iname '*.zip' -o -iname '*.txt' -o -iname '*.md' \) "
+            "2>/dev/null | head -4000", timeout_sec=120)
+        paths = [ln.strip() for ln in (r.get("output") or "").splitlines() if ln.strip()]
+        if not paths:
+            return None
+        plan = retrieval_mod.plan(brief, paths, limit=25)
+        for row in plan["shortlist"][:15]:
+            st.note_file(row["path"], row["why"][:100])
+        for path, why in list(plan["superseded"].items())[:10]:
+            st.note_file(path, "SUPERSEDED - " + why[:88])
+        st.add_note(f"surveyed {plan['total']} files"
+                    + (f", ignored {plan['dropped_duplicates']} duplicate copies"
+                       if plan["dropped_duplicates"] else ""))
+        _dbg(f"survey: {plan['total']} files, {len(plan['superseded'])} superseded")
+        return plan
+    except Exception as e:
+        st.add_note(f"corpus survey failed, continuing without a shortlist: {e}")
+        return None
+
+
 async def _listing(session, con, workdir):
     """What is actually sitting in the output directory right now."""
     d = contract_mod.resolve((con.get("output_dir") or "output/").rstrip("/"), workdir)
@@ -227,6 +278,7 @@ async def solve(session) -> str:
     # steps discovering pdftotext/python-docx/soffice and port-scanning for the
     # task's app servers. Both are knowable up front, so spend one call instead.
     await _capabilities(session, st)
+    survey = await _survey(session, st, brief, workdir)
 
     # ---- stage 1: placeholders now, never overwriting anything -----------
     created = []
@@ -261,10 +313,13 @@ async def solve(session) -> str:
                 f"are in place so the task is gradable.\n\n{gate_mod.report(verdict, findings)}")
 
     conv.add("user", f"TASK BRIEF\n\n{brief}")
+    if survey:
+        conv.add("user", retrieval_mod.render(survey))
     steps = 0
     idle = 0
     last_text = ""
     drafted = set()
+    looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
     exit_reason = "steps"
     # Run 8: the agent read for 23 steps and never wrote the memo. The briefs
@@ -331,6 +386,11 @@ async def solve(session) -> str:
                 r = await session.exec(str(args.get("command", "")), timeout_sec=300)
                 out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
                        + state_mod.clip(r.get("output")))
+                # A model handed an empty string cannot tell "blank page" from
+                # "this PDF has no text layer". Say which it is.
+                note = _scan_note(str(args.get("command", "")), r.get("output") or "")
+                if note:
+                    out += "\n" + note
             elif name == "read_file":
                 p = contract_mod.resolve(str(args.get("path", "")), workdir)
                 b = await _read(session, p)
@@ -389,6 +449,49 @@ async def solve(session) -> str:
                 except Exception as e:
                     out = (f"http failed: {e}. Only the app servers listed in your state "
                            "are reachable.")
+            elif name == "look_at_page":
+                p = contract_mod.resolve(str(args.get("path", "")), workdir)
+                try:
+                    page = max(int(args.get("page") or 1), 1)
+                except (TypeError, ValueError):
+                    page = 1
+                spent = sum(looked.values())
+                if spent >= vision_mod.MAX_PAGES_PER_TASK:
+                    out = (f"REFUSED: the look budget for this task is spent "
+                           f"({spent}/{vision_mod.MAX_PAGES_PER_TASK} pages). Work from "
+                           "the text you have.")
+                elif looked.get(p, 0) >= vision_mod.MAX_PAGES_PER_FILE:
+                    out = (f"REFUSED: already looked at {looked[p]} pages of {p}. "
+                           "Looking at more of the same document is rarely worth it.")
+                else:
+                    cmd, png = vision_mod.render_command(p, page, "/tmp/ple-render")
+                    if cmd is None:
+                        out = (f"REFUSED: {p} is not a page-based document, so there is "
+                               "nothing to render. Read it as text.")
+                    else:
+                        rr = await session.exec(cmd, timeout_sec=180)
+                        blob = None
+                        if rr.get("exit_code") == 0:
+                            try:
+                                blob = await session.read_file(png)
+                            except Exception:
+                                blob = None
+                        part, why = vision_mod.to_block(blob, png)
+                        if part is None:
+                            out = (f"could not render {p} page {page}: "
+                                   f"{why or state_mod.clip(rr.get('output'))[:300]}")
+                        else:
+                            looked[p] = looked.get(p, 0) + 1
+                            st.add_check(f"looked at {os.path.basename(p)} p{page}", "rendered")
+                            conv.add("user", [
+                                {"type": "text",
+                                 "text": f"[look_at_page] {p}, page {page}. Describe what it "
+                                         "shows and record anything you need with `record`; "
+                                         "this image is not kept in later turns."},
+                                part])
+                            out = (f"rendered page {page} of {p} "
+                                   f"({sum(looked.values())}/{vision_mod.MAX_PAGES_PER_TASK} "
+                                   "looks used); the image is in the message above")
             elif name == "record":
                 out = _record(st, args)
             elif name == "done":

@@ -116,6 +116,49 @@ class State:
         return keep[: cap * 4]
 
 
+IMAGE_TOKEN_COST = int(os.environ.get("PLE_IMAGE_TOKENS", "1500"))
+
+
+def _has_image(content):
+    return isinstance(content, list) and any(
+        isinstance(p, dict) and p.get("type") == "image" for p in content)
+
+
+def _already_sent(parts):
+    return all(p.get("_sent") for p in parts
+               if isinstance(p, dict) and p.get("type") == "image")
+
+
+def _mark_sent(parts):
+    for p in parts:
+        if isinstance(p, dict) and p.get("type") == "image":
+            p["_sent"] = True
+    return parts
+
+
+def _drop_images(parts):
+    out = []
+    for part in parts:
+        if isinstance(part, dict) and part.get("type") == "image":
+            out.append({"type": "text", "text": "[page image seen earlier, omitted here]"})
+        else:
+            out.append(part)
+    return out
+
+
+def _redact(msgs):
+    """A copy with image payloads replaced by their approximate token cost, so
+    the prompt estimate is not dominated by base64 that is not billed as text."""
+    out = []
+    for m in msgs:
+        c = m.get("content")
+        if isinstance(c, list):
+            c = [({"type": "text", "text": "x" * (IMAGE_TOKEN_COST * 4)}
+                  if isinstance(p, dict) and p.get("type") == "image" else p) for p in c]
+        out.append({"role": m.get("role"), "content": c})
+    return out
+
+
 class Conversation:
     """Builds the message list for each model call, in either mode."""
 
@@ -128,7 +171,9 @@ class Conversation:
     MAX_TURNS_KEPT = 60     # bounded in memory too, not just on the wire
 
     def add(self, role, content):
-        self.turns.append((role, str(content)))
+        # Content may be a list of parts when it carries a page image; only
+        # plain text gets stringified.
+        self.turns.append((role, content if isinstance(content, list) else str(content)))
         if MODE != "transcript" and len(self.turns) > self.MAX_TURNS_KEPT:
             del self.turns[: len(self.turns) - self.MAX_TURNS_KEPT]
 
@@ -138,11 +183,17 @@ class Conversation:
         else:
             recent = self.turns[-(RECENT_TURNS * 2):]
             body = [("user", self.state.render())] + recent
+        # An image is sent exactly once, on the call right after it was
+        # rendered. Keeping it for the whole six-turn window re-sent the same
+        # page twelve times, which the cost test caught; by then the model has
+        # described what it saw and that description is in the state.
         msgs = [{"role": "system", "content": self.system}]
         for role, content in body:
+            if _has_image(content):
+                content = _drop_images(content) if _already_sent(content) else _mark_sent(content)
             msgs.append({"role": "user" if role not in ("assistant",) else "assistant",
                          "content": content})
-        n = est_tokens(json.dumps(msgs))
+        n = est_tokens(json.dumps(_redact(msgs)))
         self.peak_tokens = max(self.peak_tokens, n)
         self.total_prompt_estimate += n
         return msgs
