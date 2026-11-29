@@ -23,6 +23,38 @@ except ImportError:                                    # pragma: no cover
 
 FAIL, WARN, OK = "FAIL", "WARN", "OK"
 _MIN_REAL_BYTES = 256          # below this, a "finished" deliverable is suspect
+_MIN_REAL_CHARS = 400          # readable text a finished document must contain
+
+_TAG = re.compile(rb"<[^>]+>")
+
+
+def readable_text(blob, name):
+    """Characters a reader would actually see, or None if we cannot tell.
+
+    Run 9: the model replaced the placeholder with `docx.Document()` plus one
+    heading and saved it. That file is 36,612 bytes - python-docx's empty
+    template is large - so a byte-size check called it a real deliverable and
+    the gate passed a document containing the single word MEMORANDUM. File size
+    is not a proxy for content; the text has to be looked at.
+    """
+    low = name.lower()
+    try:
+        if low.endswith((".txt", ".md", ".csv", ".json", ".py")):
+            return len(blob.decode("utf8", "replace").strip())
+        if low.endswith((".docx", ".xlsx", ".pptx")):
+            total = 0
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                for item in z.namelist():
+                    if not (item.endswith(".xml") and
+                            ("document" in item or "sheet" in item or "slide" in item
+                             or "sharedStrings" in item)):
+                        continue
+                    text = _TAG.sub(b" ", z.read(item))
+                    total += len(b" ".join(text.split()))
+            return total
+    except Exception:
+        return None
+    return None
 
 
 def _has_marker(blob, depth=0):
@@ -170,8 +202,21 @@ def check(contract, reader, final=True, extra_paths=None, output_files=None):
         if _has_marker(blob):
             findings.append((FAIL if final else WARN, path,
                              "still contains the placeholder marker - the work is not finished"))
-        elif final and len(blob) < _MIN_REAL_BYTES:
-            findings.append((WARN, path, f"only {len(blob)} bytes; suspiciously small for a deliverable"))
+        else:
+            chars = readable_text(blob, name)
+            # Only prose deliverables are failed for being short. A spreadsheet
+            # or a CSV answer can legitimately hold a dozen numbers, and
+            # blocking one of those would be the same over-reach that has
+            # already deadlocked this harness three times.
+            prose = name.lower().endswith((".docx", ".doc", ".md", ".txt", ".pdf"))
+            if chars is not None and chars < _MIN_REAL_CHARS:
+                findings.append((FAIL if (final and prose) else WARN, path,
+                                 f"only {chars} characters of readable text - this is an empty "
+                                 "document, not a deliverable. Write the actual content: every "
+                                 "section the brief asks for, with the numbers and their sources."))
+            elif chars is None and final and len(blob) < _MIN_REAL_BYTES:
+                findings.append((WARN, path,
+                                 f"only {len(blob)} bytes; suspiciously small for a deliverable"))
 
         # zip must carry every member the brief named
         if name.lower().endswith(".zip"):
