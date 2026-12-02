@@ -56,6 +56,42 @@ def _tools_anthropic(tools):
              "input_schema": t["schema"]} for t in tools]
 
 
+def _as_parts(content):
+    """Wire-shaped content as a list of blocks, whatever form it arrived in."""
+    if isinstance(content, (list, tuple)):
+        return list(content)
+    return [{"type": "text", "text": str(content)}]
+
+
+def _merge_anthropic(messages):
+    """Non-system messages, with consecutive same-role turns folded together.
+
+    The harness adds two user turns in a row on the first step (the brief, then
+    the retrieval shortlist), and every tool result is another user turn. The
+    Messages API is built around alternating turns, so fold runs of one role
+    into a single message rather than depend on the server to do it. Two plain
+    strings join as text; anything carrying an image joins as block lists.
+    """
+    conv = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        role = "assistant" if m["role"] == "assistant" else "user"
+        if conv and conv[-1]["role"] == role:
+            prev, cur = conv[-1]["content"], m["content"]
+            if isinstance(prev, str) and isinstance(cur, str):
+                conv[-1]["content"] = prev + "\n\n" + cur
+            else:
+                conv[-1]["content"] = _as_parts(prev) + _as_parts(cur)
+        else:
+            conv.append({"role": role, "content": m["content"]})
+    # The first turn must be the user's. Our construction always starts with
+    # one, but a run must never die at step 1 over message shape again.
+    if conv and conv[0]["role"] != "user":
+        conv.insert(0, {"role": "user", "content": "Continue the task."})
+    return conv
+
+
 class Client:
     def _parts(self, content):
         """Leave plain text alone; convert image parts for this wire format."""
@@ -117,8 +153,7 @@ class Client:
         messages = [dict(m, content=self._parts(m["content"])) for m in messages]
         if self.flavour == "anthropic":
             system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
-            conv = [{"role": m["role"], "content": m["content"]}
-                    for m in messages if m["role"] != "system"]
+            conv = _merge_anthropic(messages)
             data = _post(self.url, self.headers,
                          {"model": self.model, "max_tokens": max_tokens,
                           "system": system, "messages": conv,

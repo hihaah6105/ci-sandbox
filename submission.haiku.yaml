@@ -1,13 +1,34 @@
-# Paid development runs against Claude Haiku 5.5, through Anthropic's
-# OpenAI-compatible layer. Local dev only: the competition accepts only
-# google-cloud/<id> models, so `kit check` will refuse to call this
-# submittable, by design.
+# Paid development runs against Claude Haiku 5.5. Local dev only: the
+# competition accepts only google-cloud/<id> models, so `kit check` will refuse
+# to call this submittable, by design.
 #
-# Endpoint and auth per Anthropic's OpenAI SDK compatibility docs: base URL
-# https://api.anthropic.com/v1/, bearer `authorization` header, tool calling
-# supported (the `strict` field is ignored, which this harness does not send).
+# WHY provider `anthropic` AND NOT `openai-compatible` (run 10, 2026-12-02):
 #
-# Cost, from Anthropic's published rates (October 2026), USD per million tokens:
+# The kit decides, from the provider alone, which single environment variable
+# holds the API key, and copies only that one into the serve container
+# (kit/models.py PROVIDERS, kit/check.py runtime(): "No other variable of
+# `values` reaches the serve container"):
+#
+#   openai-compatible -> MODEL_API_KEY
+#   anthropic         -> ANTHROPIC_API_KEY
+#
+# Run 10 declared `openai-compatible/claude-haiku-5-5` with an explicit
+# model_base_url. The endpoint and the model name were right, but the key the
+# kit forwarded was MODEL_API_KEY, which in our workflow holds the free Google
+# AI Studio key. That key was presented to api.anthropic.com and bounced:
+# HTTP 401 invalid_request_error "Invalid Anthropic API Key", at step 1, after
+# 4 seconds, costing nothing. ANTHROPIC_API_KEY was exported by the workflow
+# but never reached the container, because the kit does not forward it for an
+# openai-compatible provider.
+#
+# Declaring the provider as `anthropic` fixes this without touching any secret:
+# the kit then forwards ANTHROPIC_API_KEY, sets ANTHROPIC_BASE_URL, and allows
+# api.anthropic.com egress on its own. model.py sees ANTHROPIC_BASE_URL and
+# takes its native Messages-API branch (x-api-key header) instead of the
+# OpenAI-compatible one. model_base_url must be dropped: kit/models.py parse()
+# raises for it unless the provider is openai-compatible.
+#
+# Cost, from Anthropic's published rates, USD per million tokens:
 #
 #   prompt <= 100K tokens    input $0.10   output $0.50   cache read $0.01
 #   prompt >  100K tokens    input $0.50   output $2.50   cache read $0.05
@@ -15,15 +36,15 @@
 # Every token in a request is billed at the higher rate once the prompt passes
 # 100K, and cache reads count toward that threshold. Our bounded state holds the
 # peak prompt near 12K (measured: 5,208 on backfeed-energization-reply, 12,045
-# on landscape-sheet-revision), so runs stay in the cheap band with a wide
-# margin. That is a real, chargeable benefit of not resending the transcript.
+# on landscape-sheet-revision, 2,132 on run 10), so runs stay in the cheap band
+# with a wide margin. That is a real, chargeable benefit of not resending the
+# transcript.
 #
 # Set ANTHROPIC_API_KEY as a GitHub Actions secret. Keep JUDGE_BASE_URL pointed
 # at the free AI Studio endpoint so judging costs nothing and stays identical to
 # the free runs, which is what makes the comparison controlled.
 name: contract-first-haiku
-model_api: openai-compatible/claude-haiku-5-5
-model_base_url: https://api.anthropic.com/v1
+model_api: anthropic/claude-haiku-5-5
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt

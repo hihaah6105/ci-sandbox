@@ -151,6 +151,33 @@ jobs:
           echo "--- active submission.yaml ---"
           grep -E '^(name|model_api|model_base_url):' submission.yaml
 
+      # Run 10 spent 16 minutes building a task image and then died at step 1
+      # on HTTP 401, because the key the kit forwards is chosen by the
+      # submission's provider, not by which secrets the workflow exports. One
+      # tiny call here (max_tokens 1, a few cents per million) turns that into
+      # a 60-second failure. Only the status code is ever printed.
+      - name: Check the Anthropic key before building anything
+        if: inputs.config == 'submission.haiku.yaml'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is empty or not set"; exit 1
+          fi
+          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
+            https://api.anthropic.com/v1/messages \
+            -H 'content-type: application/json' \
+            -H 'anthropic-version: 2023-06-01' \
+            -H "x-api-key: $ANTHROPIC_API_KEY" \
+            --data '{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}')
+          echo "preflight HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "--- response (no key is echoed) ---"
+            python3 -c "import json;d=json.load(open('/tmp/probe.json'));print(json.dumps(d.get('error',d))[:400])" || true
+            echo "::error::the Anthropic key was not accepted - fix the secret before spending a build"
+            exit 1
+          fi
+
       - name: Run the task
         working-directory: kit
         env:
