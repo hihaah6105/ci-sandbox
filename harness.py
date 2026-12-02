@@ -46,6 +46,9 @@ MAX_IDLE = int(os.environ.get("PLE_MAX_IDLE", "3"))   # replies with no tool cal
 IDLE_ROUNDS = int(os.environ.get("PLE_IDLE_ROUNDS", "4"))  # how hard to push past that
 DRAFT_BY_STEP = int(os.environ.get("PLE_DRAFT_BY_STEP", "12"))
 PUSH_EVERY = int(os.environ.get("PLE_PUSH_EVERY", "5"))  # re-insist this often
+# How many times `done` may be refused for self-reported incomplete work.
+# Capped so a model that always hedges cannot be held in the loop forever.
+MAX_PUSHBACK = int(os.environ.get("PLE_MAX_PUSHBACK", "2"))
 
 # Formats that are archives underneath: plain text written to one destroys it.
 BINARY_EXT = (".docx", ".doc", ".xlsx", ".xls", ".pptx", ".pdf", ".zip", ".dwg")
@@ -321,6 +324,7 @@ async def solve(session) -> str:
     drafted = set()
     looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
+    pushed_back = 0
     exit_reason = "steps"
     # Run 8: the agent read for 23 steps and never wrote the memo. The briefs
     # themselves ask for an early version ("within your first ~N steps"), which
@@ -496,10 +500,37 @@ async def solve(session) -> str:
                 out = _record(st, args)
             elif name == "done":
                 verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
+                said = gate_mod.unfinished_language(str(args.get("summary") or ""))
+                left_now = session.time_left()
+                spare = (steps < MAX_STEPS - 5
+                         and (left_now is None or left_now > RESERVE_SEC * 2))
                 if verdict == gate_mod.FAIL:
                     out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
                            + gate_mod.report(verdict, findings))
                     st.add_check("done refused by gate", verdict)
+                elif (len(said) >= 2 or gate_mod.short_prose(findings)) \
+                        and spare and pushed_back < MAX_PUSHBACK:
+                    # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
+                    # on a memo whose own closing section said the spillway
+                    # sizing the brief asked for had not been done. The gate
+                    # passed because the file opened. Budget that is left over
+                    # is budget to finish the work with.
+                    pushed_back += 1
+                    st.add_note(f"done refused at step {steps}: self-reported unfinished "
+                                f"({', '.join(said)})")
+                    why = []
+                    if len(said) >= 2:
+                        why.append("your own summary says the work is not finished - it says "
+                                   + "; ".join('"%s"' % x for x in said))
+                    for sp in gate_mod.short_prose(findings):
+                        why.append(f"{sp} is far shorter than a finished answer to this brief")
+                    out = ("REFUSED: " + "; and ".join(why)
+                           + f". You have {MAX_STEPS - steps} steps left. Take each question the "
+                             "brief asks, in turn, and write the answer into the deliverable with "
+                             "the calculation and the record it came from. Then call done again. "
+                             "If something genuinely cannot be determined from the records "
+                             "available, say which record is missing and why, and call done "
+                             "again - that is an answer, and padding is not.")
                 else:
                     last_text = str(args.get("summary") or last_text)
                     finished = True

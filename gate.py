@@ -24,6 +24,20 @@ except ImportError:                                    # pragma: no cover
 FAIL, WARN, OK = "FAIL", "WARN", "OK"
 _MIN_REAL_BYTES = 256          # below this, a "finished" deliverable is suspect
 _MIN_REAL_CHARS = 400          # readable text a finished document must contain
+# A second, much higher floor for prose deliverables, set from the baseline
+# archive rather than from taste. Measured over the 16 dev tasks whose baseline
+# deliverable is a prose document: the shortest carries 8,582 readable
+# characters, the median 28,611, the longest 60,137. Run 11 called `done` on a
+# memo of roughly 2,200 and scored 3 of 37 checks.
+#
+# This is a FLOOR AGAINST GROSS UNDER-DELIVERY, not a quality target. In the
+# same 16 tasks the correlation between length and reward is -0.605: the two
+# longest deliverables (40,557 and 60,137 characters) both scored 0.000. Longer
+# is not better. The only claim here is that a document an order of magnitude
+# shorter than anything the baseline ever produced is not a finished answer to
+# a multi-part engineering brief. 6,000 leaves 30% of margin under the
+# shortest baseline deliverable.
+_MIN_PROSE_CHARS = 6000
 
 _TAG = re.compile(rb"<[^>]+>")
 
@@ -146,6 +160,40 @@ def _same_tail(a, b):
     return x == y or x.endswith("/" + y) or y.endswith("/" + x)
 
 
+# Phrases an agent uses when it is telling you, in its own words, that it did
+# not finish. Measured against the baseline archive: 27 of its 29 final
+# messages contain none of these, and the 2 that do contain exactly one
+# ("not verified", which both briefs explicitly ask the engineer to state).
+# Run 11's final message contained five while 39 of 80 steps and roughly 50
+# minutes of budget were still unspent.
+#
+# The honest risk: this rule can be satisfied by staying quiet about
+# limitations, and a real engineering memo needs its limitations section. That
+# is why it is wired as a push to keep working while budget remains, never as
+# a penalty on the document and never as a permanent block.
+_UNFINISHED = (
+    "not done", "is not complete", "not completed", "was not done",
+    "did not complete", "could not complete", "not performed", "were not done",
+    "not independently", "not re-derived", "did not re-", "further work",
+    "remains to be", "still to be", "has yet to", "have yet to",
+    "to be determined", "not yet",
+)
+
+
+SHORT_PROSE = "characters of readable text. Every comparable"
+
+
+def short_prose(findings):
+    """Paths warned as too short to be a finished prose deliverable."""
+    return [p for _, p, note in findings if SHORT_PROSE in note]
+
+
+def unfinished_language(text):
+    """Distinct phrases in `text` that say the work is not finished."""
+    low = (text or "").lower()
+    return sorted({p for p in _UNFINISHED if p in low})
+
+
 def check(contract, reader, final=True, extra_paths=None, output_files=None):
     """Check the contract against what is actually on disk.
 
@@ -214,6 +262,22 @@ def check(contract, reader, final=True, extra_paths=None, output_files=None):
                                  f"only {chars} characters of readable text - this is an empty "
                                  "document, not a deliverable. Write the actual content: every "
                                  "section the brief asks for, with the numbers and their sources."))
+            elif chars is not None and prose and final and chars < _MIN_PROSE_CHARS:
+                # WARN, never FAIL. A hard failure here can deadlock a run whose
+                # deliverable is legitimately concise: the best-scoring task in
+                # the reference set (reward 1.000) has the shortest document of
+                # all, at 8,446 characters, and padding is not a route to a
+                # better score (length vs reward correlates -0.605). The harness
+                # turns this warning into a push to keep working while budget
+                # remains, and lets the document stand at the end either way.
+                findings.append((WARN, path,
+                                 f"only {chars} characters of readable text. Every comparable "
+                                 f"deliverable in the reference set carries at least "
+                                 f"{8582} and typically around 28,000. A document this short "
+                                 "has not answered a multi-part brief: it is missing sections, "
+                                 "the working behind the numbers, or both. Go back to the "
+                                 "brief, take each question it asks in turn, and write the "
+                                 "answer with the calculation and the record it came from."))
             elif chars is None and final and len(blob) < _MIN_REAL_BYTES:
                 findings.append((WARN, path,
                                  f"only {len(blob)} bytes; suspiciously small for a deliverable"))
