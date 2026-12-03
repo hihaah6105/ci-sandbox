@@ -28,9 +28,11 @@ fall, and scored 0.0.
 """
 from __future__ import annotations
 
-import asyncio, json, os, re, time
+import asyncio, hashlib, json, os, re, time
 
 import contract as contract_mod
+import needs as needs_mod
+import outline as outline_mod
 import document as document_mod
 import retrieval as retrieval_mod
 import vision as vision_mod
@@ -49,6 +51,13 @@ PUSH_EVERY = int(os.environ.get("PLE_PUSH_EVERY", "5"))  # re-insist this often
 # How many times `done` may be refused for self-reported incomplete work.
 # Capped so a model that always hedges cannot be held in the loop forever.
 MAX_PUSHBACK = int(os.environ.get("PLE_MAX_PUSHBACK", "2"))
+# How many times the same section may be served before the harness answers
+# with a pointer instead. Two, so a deliberate re-check still works and the
+# third identical request does not.
+MAX_SERVES = int(os.environ.get("PLE_MAX_SERVES", "2"))
+# A section is served whole up to this size; sections are already bounded by
+# being sections, so this is a backstop, not the usual path.
+SECTION_CLIP = int(os.environ.get("PLE_SECTION_CLIP", "12000"))
 
 # Formats that are archives underneath: plain text written to one destroys it.
 BINARY_EXT = (".docx", ".doc", ".xlsx", ".xls", ".pptx", ".pdf", ".zip", ".dwg")
@@ -69,6 +78,17 @@ SYSTEM = """You are a licensed professional engineer completing a billable deliv
 
 How this harness works, and what it expects of you:
 
+- The brief's requirements are listed in your working state as R1, R2, ... They
+  were worked out before anything was read. Answer every one of them in the
+  deliverable. If a requirement cannot be settled from the records that exist,
+  say which record is missing and why - that is an answer too. Do not call done
+  with a requirement silently unaddressed.
+- To read a long document: call `outline` on it first to see its pages,
+  worksheets or headings, then `read_section` the part you want. Do not run
+  pdftotext and guess line ranges with sed - that returns the same text over
+  and over and spends your steps on reading you have already paid for. An
+  observation identical to one you have already seen comes back as a pointer,
+  not as text.
 - The deliverable contract has already been parsed from the brief and is shown in
   your working state. Valid placeholder files already exist at those paths. Your
   job is to replace their contents with real work, at exactly those paths.
@@ -263,6 +283,48 @@ async def _gate(session, con, created, final, workdir="/"):
     return gate_mod.check(con, read, final=final, extra_paths=created, output_files=listing)
 
 
+async def _outline_of(session, path, cache):
+    """Index a document once and keep it. Returns (sections, note)."""
+    if path in cache:
+        return cache[path], ""
+    low = path.lower()
+    secs, note = [], ""
+    if low.endswith((".xlsx", ".xlsm", ".xls", ".docx", ".doc")):
+        blob = await _read(session, path)
+        if blob is None:
+            return [], f"{path}: not found"
+        secs = outline_mod.index(path, blob=blob)
+    elif low.endswith(".pdf"):
+        # pdftotext -layout keeps the page breaks, which is the structure.
+        r = await session.exec(
+            f"pdftotext -layout {json.dumps(path)} - 2>/dev/null", timeout_sec=300)
+        text = r.get("output") or ""
+        if not text.strip():
+            note = ("no text layer - this looks like a scan or a vector drawing; "
+                    "use look_at_page for it")
+        secs = outline_mod.index(path, text=text)
+    else:
+        blob = await _read(session, path)
+        if blob is None:
+            return [], f"{path}: not found"
+        secs = outline_mod.index(path, text=blob.decode("utf8", "replace"))
+    cache[path] = secs
+    return secs, note
+
+
+def _ledger_note(reads, path, sec_id, step):
+    """None if this section may be served, otherwise what to say instead."""
+    key = (path, sec_id)
+    seen = reads.get(key)
+    if not seen or seen["n"] < MAX_SERVES:
+        return None
+    return (f"ALREADY READ: you read [{sec_id}] of {path} at step {seen['first']} "
+            f"and again since ({seen['n']} times). Re-reading it will return the "
+            "same text and spend another step. What it said is in your working "
+            "state; if you did not record it, record it now from what you have, "
+            "or read a different section.")
+
+
 async def solve(session) -> str:
     t0 = time.monotonic()
     brief = session.instruction
@@ -275,6 +337,12 @@ async def solve(session) -> str:
 
     st = state_mod.State(con)
     conv = state_mod.Conversation(SYSTEM, st)
+
+    # What the brief asks for, worked out before a single file is opened. The
+    # same structure ranks the documents, ranks the sections inside them, and
+    # decides when the work is finished.
+    reqs = needs_mod.parse(brief)
+    await session.log(f"requirements parsed: {[r['id'] for r in reqs]}")
 
     # ---- stage 0b: what this environment actually offers ------------------
     # The 1.0 baseline run on backfeed-energization-reply spent its first six
@@ -316,6 +384,8 @@ async def solve(session) -> str:
                 f"are in place so the task is gradable.\n\n{gate_mod.report(verdict, findings)}")
 
     conv.add("user", f"TASK BRIEF\n\n{brief}")
+    if reqs:
+        conv.add("user", needs_mod.render(reqs))
     if survey:
         conv.add("user", retrieval_mod.render(survey))
     steps = 0
@@ -325,6 +395,9 @@ async def solve(session) -> str:
     looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
     pushed_back = 0
+    outlines = {}        # path -> sections, indexed once
+    reads = {}           # (path, section) -> {"n", "first"}
+    digests = {}         # sha1(observation) -> (step, what produced it)
     exit_reason = "steps"
     # Run 8: the agent read for 23 steps and never wrote the memo. The briefs
     # themselves ask for an early version ("within your first ~N steps"), which
@@ -395,6 +468,38 @@ async def solve(session) -> str:
                 note = _scan_note(str(args.get("command", "")), r.get("output") or "")
                 if note:
                     out += "\n" + note
+            elif name == "outline":
+                pth = contract_mod.resolve(str(args.get("path", "")), workdir)
+                secs, note = await _outline_of(session, pth, outlines)
+                out = outline_mod.render(pth, secs, reqs, needs_mod.CONSTRAINT_WORDS)
+                if note:
+                    out += "\n" + note
+                st.note_file(pth, f"outlined, {len(secs)} sections")
+            elif name == "read_section":
+                pth = contract_mod.resolve(str(args.get("path", "")), workdir)
+                sec_id = str(args.get("section", "")).strip()
+                secs, note = await _outline_of(session, pth, outlines)
+                if not secs:
+                    out = note or f"{pth}: nothing readable"
+                else:
+                    pick = next((x for x in secs if x["id"] == sec_id), None)
+                    if pick is None:
+                        out = (f"no section {sec_id!r} in {pth}. Its sections are: "
+                               + ", ".join(f"[{x['id']}] {x['label'][:40]}"
+                                           for x in secs[:20]))
+                    else:
+                        stop = _ledger_note(reads, pth, sec_id, steps)
+                        if stop:
+                            out = stop
+                        else:
+                            rec = reads.setdefault((pth, sec_id),
+                                                   {"n": 0, "first": steps})
+                            rec["n"] += 1
+                            body = pick["text"]
+                            if len(body) > SECTION_CLIP:
+                                body = body[:SECTION_CLIP] + "\n...[section truncated]..."
+                            out = f"[{sec_id}] {pick['loc']} - {pick['label']}\n\n{body}"
+                            st.note_file(pth, f"read {sec_id}: {pick['label'][:40]}")
             elif name == "read_file":
                 p = contract_mod.resolve(str(args.get("path", "")), workdir)
                 b = await _read(session, p)
@@ -508,8 +613,7 @@ async def solve(session) -> str:
                     out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
                            + gate_mod.report(verdict, findings))
                     st.add_check("done refused by gate", verdict)
-                elif (len(said) >= 2 or gate_mod.short_prose(findings)) \
-                        and spare and pushed_back < MAX_PUSHBACK:
+                elif len(said) >= 2 and spare and pushed_back < MAX_PUSHBACK:
                     # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
                     # on a memo whose own closing section said the spillway
                     # sizing the brief asked for had not been done. The gate
@@ -518,13 +622,8 @@ async def solve(session) -> str:
                     pushed_back += 1
                     st.add_note(f"done refused at step {steps}: self-reported unfinished "
                                 f"({', '.join(said)})")
-                    why = []
-                    if len(said) >= 2:
-                        why.append("your own summary says the work is not finished - it says "
-                                   + "; ".join('"%s"' % x for x in said))
-                    for sp in gate_mod.short_prose(findings):
-                        why.append(f"{sp} is far shorter than a finished answer to this brief")
-                    out = ("REFUSED: " + "; and ".join(why)
+                    out = ("REFUSED: your own summary says the work is not finished - it says "
+                           + "; ".join('\"%s\"' % x for x in said)
                            + f". You have {MAX_STEPS - steps} steps left. Take each question the "
                              "brief asks, in turn, and write the answer into the deliverable with "
                              "the calculation and the record it came from. Then call done again. "
@@ -539,7 +638,25 @@ async def solve(session) -> str:
             else:
                 out = f"unknown tool {name}"
             _dbg(f"step {steps}: tool {name}({json.dumps(args)[:200]}) -> {str(out)[:300]!r}")
-            conv.add("user", f"[{name}] {state_mod.clip(out)}")
+            # Never pay twice for the same bytes. Run 11 re-extracted the same
+            # PDFs at shifting line ranges for roughly 24 of its 41 steps; the
+            # text came back identical and was charged for every time. If an
+            # observation is one already seen, hand back a pointer to where it
+            # was seen instead of the text.
+            shown = out
+            if isinstance(out, str) and len(out) > 400:
+                h = hashlib.sha1(out.encode("utf8", "replace")).hexdigest()
+                prev = digests.get(h)
+                if prev:
+                    shown = (f"IDENTICAL to what {prev[1]} returned at step "
+                             f"{prev[0]} - nothing new. Re-running a command "
+                             "that has already run returns the same text and "
+                             "spends another step. Record what it said, or go "
+                             "somewhere else.")
+                    st.add_note(f"step {steps}: {name} repeated step {prev[0]}'s output")
+                else:
+                    digests[h] = (steps, name)
+            conv.add("user", f"[{name}] {state_mod.clip(shown)}")
         if finished:
             break
 

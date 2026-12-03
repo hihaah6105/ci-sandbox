@@ -1,0 +1,195 @@
+"""
+needs.py - What the brief asks for, worked out before anything is read.
+
+One structure drives three things that were previously unrelated:
+
+  1. which documents to open first      (each requirement's terms score files)
+  2. where to read inside a document    (the same terms score sections)
+  3. when the work is finished          (every requirement answered, or
+                                         explicitly recorded as undeterminable)
+
+The briefs are written as a colleague talking. They ask for things in two
+shapes, and both are picked up here:
+
+  - a question handed over: "Tell me whether we can answer G-4 with what's on
+    the sheet today", "say what has to be produced before the excavation can
+    start", "where the overflow ends up once it leaves the berm"
+  - an instruction to produce something: "Set out the basis you applied",
+    "Give the register response you would record"
+
+Nothing here knows any answer. It knows what was asked.
+"""
+from __future__ import annotations
+
+import re
+
+# Clause openers that hand over a question or demand a statement. Ordered
+# longest-first so "tell me whether" wins over "whether".
+# Two tiers, because the first attempt over-fired badly. A bare "what" or
+# "where" matches almost any sentence of a brief written as prose: on the 29
+# dev briefs that version hit the 12-requirement cap on 12 of them and still
+# missed one of the four questions in emergency-spillway-check.
+#
+# STRONG openers hand over a question or demand a statement on their own.
+STRONG = (
+    "tell me", "tell us", "let me know", "i need to know", "i need a",
+    "i want to know", "we need to know", "confirm", "set out", "spell out",
+    "lay out", "say", "state", "give me", "give the", "give us", "identify",
+    "determine", "recommend", "advise", "assess", "evaluate", "verify",
+    "check", "address", "explain", "describe", "list", "provide",
+    "answer", "settle", "work out", "establish", "decide", "flag",
+    "reconcile", "quantify", "calculate", "compute", "size", "document",
+)
+# WH openers only count inside a sentence that already carries a strong
+# opener, so "and whether the revisions trigger an amendment" is picked up as
+# its own requirement while "what's on the sheet today" buried in a narrative
+# sentence is not.
+WH = ("whether", "what", "which", "where", "how", "why", "if")
+
+# Openers that are about packaging the answer, not about engineering content.
+# "Save it as X.docx" is the contract's job, not a requirement to answer.
+HOUSEKEEPING = re.compile(
+    r"\b(save (it|them|this|the|your)|write (it|them) to|put it in|name the file|"
+    r"file name|save as|commit to one disposition|work to professional|"
+    r"do not round|put units on|no verifier|graded offline|frozen verifier|"
+    r"only checks you can run|submit your best|creating that directory|"
+    r"what gets reviewed|files you copy|write a first complete version|"
+    r"iterate on it in place|rewriting the zip|the grader will|optional side "
+    r"file|remain exactly as stated|diagnostics only|runtime limit|score "
+    r"formula|your final message|under `output/`|in this workspace)", re.I)
+
+# Generic engineering-document vocabulary: where a constraint usually lives.
+# These are properties of engineering documents in general, not of these 29
+# tasks. A section whose heading carries one of these is more likely to hold a
+# limit, an allowable, or a governing requirement than a section that does not.
+# Kept deliberately small, and weighted only as a tie-breaker, because a long
+# hand-written domain table is how a retrieval scheme gets fitted to the dev
+# set and then fails on the hidden one.
+CONSTRAINT_WORDS = (
+    "criteria", "requirement", "requirements", "allowable", "limit", "limits",
+    "minimum", "maximum", "design basis", "basis of design", "assumption",
+    "assumptions", "recommendation", "recommendations", "conclusion",
+    "conclusions", "notes", "general notes", "schedule", "legend", "summary",
+    "specification", "spec", "standard", "code", "governing", "acceptance",
+    "tolerance", "capacity", "rating", "factor of safety", "load", "loading",
+)
+
+_SENT = re.compile(r"(?<=[.!?])\s+")
+# Split a sentence into the clauses that each carry their own ask.
+# Split before the WH word, never through it: an earlier version consumed the
+# "whether" and the clause after it stopped looking like a question at all,
+# which silently dropped "whether the revisions trigger an amendment to the
+# accepted master study" - one of the four things emergency-spillway-check
+# actually asks.
+_SPLIT = re.compile(
+    r";\s*|,?\s+and\s+(?=whether\s|what\s|where\s|which\s|how\s|why\s)"
+    r"|,\s+(?=whether\s|what\s|where\s|which\s|how\s|why\s)"
+    r"|,?\s+and\s+(?=say\s|tell\s|give\s|set out\s|state\s|confirm\s)"
+    r"|,\s+and\s+")
+_WORD = re.compile(r"[A-Za-z][A-Za-z0-9\-/+.]{1,}")
+
+STOP = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "at",
+    "by", "from", "it", "its", "this", "that", "these", "those", "is", "are",
+    "was", "were", "be", "been", "has", "have", "had", "do", "does", "did",
+    "can", "could", "will", "would", "should", "may", "might", "must", "me",
+    "my", "we", "our", "you", "your", "i", "if", "then", "than", "as", "but",
+    "not", "no", "any", "all", "one", "out", "up", "so", "what", "which",
+    "where", "how", "why", "whether", "when", "who", "tell", "say", "give",
+    "need", "know", "put", "work", "set", "them", "they", "their", "there",
+    "once", "before", "after", "about", "into", "over", "under", "today",
+    "rather", "each", "every", "both", "also", "just", "still", "like",
+}
+
+# A token that looks like a drawing number, comment id, permit or item code.
+CODE = re.compile(r"^(?=.*\d)[A-Za-z]{0,4}[-/]?\d[A-Za-z0-9\-/.]*$")
+
+MAX_REQUIREMENTS = 12
+
+
+def _clean(s):
+    return re.sub(r"\s+", " ", s or "").strip(" ,;.")
+
+
+def terms_of(text):
+    """Matching tokens for one requirement, strongest first.
+
+    A code like G-4 or C-9 identifies the exact thing being asked about and is
+    worth far more than a common noun, which is why retrieval already weights
+    codes at 6.0. The same weighting is reused here so one requirement can
+    score a file and a section with the same vocabulary.
+    """
+    out = {}
+    for w in _WORD.findall(text or ""):
+        low = w.lower().strip(".")
+        if len(low) < 3 or low in STOP:
+            continue
+        out[low] = 6.0 if CODE.match(w) else (3.0 if w[:1].isupper() else 1.0)
+    # Codes are often written with a digit the word regex splits off.
+    for m in re.finditer(r"\b[A-Za-z]{1,4}-\d{1,3}[A-Za-z]?\b", text or ""):
+        out[m.group(0).lower()] = 6.0
+    return out
+
+
+def _strong(text):
+    low = (text or "").lower()
+    return any(re.search(r"(^|[^a-z])" + re.escape(a) + r"\b", low) for a in STRONG)
+
+
+def _is_ask(clause, sentence_has_strong):
+    low = clause.lower().lstrip()
+    if _strong(low):
+        return True
+    # A WH clause counts only as a continuation of a sentence that asked.
+    return sentence_has_strong and any(
+        low.startswith(w + " ") or low.startswith(w + "'") for w in WH)
+
+
+def parse(brief):
+    """Requirements in the order the brief raises them.
+
+    Each is {"id", "text", "terms", "constraint"}. `constraint` marks a
+    requirement that reads like it needs a limit or a criterion rather than a
+    narrative answer, which is the kind most likely to live in a document's
+    criteria or notes section.
+    """
+    brief = brief or ""
+    reqs, seen = [], set()
+    for sentence in _SENT.split(brief):
+        s = _clean(sentence)
+        if not s or HOUSEKEEPING.search(s):
+            continue
+        parts = [_clean(c) for c in _SPLIT.split(s)]
+        parts = [c for c in parts if len(c) > 12]
+        has_strong = _strong(s)
+        for clause in (parts or [s]):
+            if not _is_ask(clause, has_strong):
+                continue
+            key = clause.lower()[:70]
+            if key in seen:
+                continue
+            seen.add(key)
+            t = terms_of(clause)
+            if not t:
+                continue
+            reqs.append({
+                "id": f"R{len(reqs) + 1}",
+                "text": clause[:220],
+                "terms": t,
+                "constraint": any(w in clause.lower() for w in CONSTRAINT_WORDS),
+            })
+            if len(reqs) >= MAX_REQUIREMENTS:
+                return reqs
+    return reqs
+
+
+def render(reqs):
+    """The requirement list as text for the model's working state."""
+    if not reqs:
+        return ""
+    out = ["## What this brief asks for",
+           "(worked out from the brief before anything was read; answer every "
+           "one, or record why a record you need does not exist)"]
+    for r in reqs:
+        out.append(f"- {r['id']}: {r['text']}")
+    return "\n".join(out)

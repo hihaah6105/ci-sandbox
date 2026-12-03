@@ -201,6 +201,24 @@ TOOLS = [
      "schema": {"type": "object", "properties": {
          "command": {"type": "string", "description": "the command to run"}},
          "required": ["command"]}},
+    {"name": "outline", "description":
+        "List what is inside a document and where: pages of a PDF with their "
+        "sheet or section titles, the worksheets of a spreadsheet, the headings "
+        "of a Word file. Cheap, and indexed once per file. Sections that look "
+        "like they answer one of the brief's requirements are marked. Use this "
+        "BEFORE reading a long document, then read_section the part you want - "
+        "do not guess line numbers with sed.",
+     "schema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "read_section", "description":
+        "Read one section of a document by the id outline gave it, for example "
+        "'p7' for page 7 or 'sh2' for the second worksheet. Returns that "
+        "section whole. Asking for the same section repeatedly returns a "
+        "pointer instead of the text, so record what you find as you go.",
+     "schema": {"type": "object", "properties": {
+         "path": {"type": "string"},
+         "section": {"type": "string", "description": "the id from outline"}},
+         "required": ["path", "section"]}},
     {"name": "read_file", "description": "Read a text file from the task container.",
      "schema": {"type": "object", "properties": {
          "path": {"type": "string"}}, "required": ["path"]}},
