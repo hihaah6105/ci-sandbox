@@ -277,7 +277,7 @@ def _folder_prior(path):
     return sum(w for pat, w in FOLDER_PRIOR if pat.search(path))
 
 
-def plan(brief, paths, limit=25):
+def plan(brief, paths, limit=25, extra=None):
     """Rank the corpus against the brief.
 
     Returns {"keys", "quantities", "shortlist", "superseded", "dropped_duplicates",
@@ -287,6 +287,15 @@ def plan(brief, paths, limit=25):
     total_in = len(paths)
     paths = dedupe(paths)
     k = keys(brief)
+    # Terms the model produced when it read the brief. They catch the thing a
+    # filename-matcher cannot: a brief that says a spillway "holds up" never
+    # contains the word "weir", but the record that answers it does.
+    for term, weight in (extra or {}).items():
+        term = str(term).lower().strip()
+        if len(term) >= 2:
+            k[term] = max(k.get(term, 0.0), float(weight)) if isinstance(k.get(term), float) \
+                      else k.get(term, "name")
+    
     beaten = supersede(paths)
 
     # Document frequency, so a token in every filename carries no weight.

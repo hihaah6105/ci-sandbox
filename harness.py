@@ -226,7 +226,7 @@ async def _capabilities(session, st):
     _dbg(f"capabilities: {found}")
 
 
-async def _survey(session, st, brief, workdir):
+async def _survey(session, st, brief, workdir, reqs=()):
     """Rank the corpus against the brief before the agent reads anything.
 
     Never allowed to break a run: any failure here costs the shortlist, not the
@@ -242,7 +242,15 @@ async def _survey(session, st, brief, workdir):
         paths = [ln.strip() for ln in (r.get("output") or "").splitlines() if ln.strip()]
         if not paths:
             return None
-        plan = retrieval_mod.plan(brief, paths, limit=25)
+        # The model's reading of the brief ranks the documents, not just the
+        # words the brief happens to use.
+        extra = {}
+        for r in (reqs or []):
+            for t, w in (r.get("terms") or {}).items():
+                extra[t] = max(extra.get(t, 0.0), float(w))
+            for h in (r.get("where") or []):
+                extra.setdefault(h, 2.0)
+        plan = retrieval_mod.plan(brief, paths, limit=25, extra=extra)
         for row in plan["shortlist"][:15]:
             st.note_file(row["path"], row["why"][:100])
         for path, why in list(plan["superseded"].items())[:10]:
@@ -341,15 +349,14 @@ async def solve(session) -> str:
     # What the brief asks for, worked out before a single file is opened. The
     # same structure ranks the documents, ranks the sections inside them, and
     # decides when the work is finished.
-    reqs = needs_mod.parse(brief)
-    await session.log(f"requirements parsed: {[r['id'] for r in reqs]}")
+    reqs = needs_mod.parse(brief)        # the floor, replaced below if a model answers
+    reqs_how = "parser"
 
     # ---- stage 0b: what this environment actually offers ------------------
     # The 1.0 baseline run on backfeed-energization-reply spent its first six
     # steps discovering pdftotext/python-docx/soffice and port-scanning for the
     # task's app servers. Both are knowable up front, so spend one call instead.
     await _capabilities(session, st)
-    survey = await _survey(session, st, brief, workdir)
 
     # ---- stage 1: placeholders now, never overwriting anything -----------
     created = []
@@ -382,6 +389,34 @@ async def solve(session) -> str:
         verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
         return (f"Could not reach a model endpoint ({e}). Placeholder deliverables "
                 f"are in place so the task is gradable.\n\n{gate_mod.report(verdict, findings)}")
+
+    # One call, before any work: have the model read the brief and say what it
+    # asks for. It reads English far better than the patterns in needs.py, and
+    # it knows where an engineering value normally lives, which the patterns
+    # cannot. The list is taken once and frozen here, so the agent cannot
+    # quietly drop a requirement later when the work turns out to be hard.
+    try:
+        ask = [{"role": "system", "content": "You read engineering briefs precisely."},
+               {"role": "user", "content": needs_mod.prompt(brief)}]
+        said = await asyncio.to_thread(client.chat, ask, [], 2000)
+        reqs, reqs_how = needs_mod.adopt(said.get("text") or "", brief)
+        try:
+            u = said["usage"]
+            await session.usage(client.model, input_tokens=u["in"],
+                                output_tokens=u["out"],
+                                cache_read_tokens=u.get("cache_read", 0))
+        except Exception:
+            pass
+    except Exception as e:
+        _dbg(f"requirements: model call failed ({e}); keeping the parser's list")
+        reqs_how = f"parser (model call failed: {str(e)[:80]})"
+    await session.log(f"requirements [{reqs_how}]: "
+                      + "; ".join(f"{r['id']} {r['text'][:60]}" for r in reqs))
+    _dbg(f"requirements [{reqs_how}]: {json.dumps(reqs)[:1200]}")
+    st.add_note(f"requirements frozen before work began [{reqs_how}]")
+
+    # Only now, with the brief actually understood, rank the corpus.
+    survey = await _survey(session, st, brief, workdir, reqs)
 
     conv.add("user", f"TASK BRIEF\n\n{brief}")
     if reqs:
@@ -677,7 +712,8 @@ async def solve(session) -> str:
     verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
     stats = conv.stats()
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
-                 exit_reason=exit_reason, documents_written=sorted(drafted))
+                 exit_reason=exit_reason, documents_written=sorted(drafted),
+                 requirements=len(reqs), requirements_from=reqs_how)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))

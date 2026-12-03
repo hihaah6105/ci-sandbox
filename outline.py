@@ -214,6 +214,15 @@ def score(section, reqs, constraint_words=()):
         for term, w in (r.get("terms") or {}).items():
             if term in hay:
                 s += w * (2.0 if term in label else 1.0)
+        # Where the model expects this kind of value to live. A heading that
+        # matches the expectation is worth more than the same words buried in
+        # a body: "design criteria" as a heading is the criteria section,
+        # "design criteria" in a sentence is a mention of one.
+        for hint in (r.get("where") or []):
+            if hint and hint in label:
+                s += 4.0
+            elif hint and hint in hay:
+                s += 1.0
         if s > 0:
             hits.append((s, r["id"]))
         best = max(best, s)

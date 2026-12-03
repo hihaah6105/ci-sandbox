@@ -191,5 +191,151 @@ def render(reqs):
            "(worked out from the brief before anything was read; answer every "
            "one, or record why a record you need does not exist)"]
     for r in reqs:
-        out.append(f"- {r['id']}: {r['text']}")
+        line = f"- {r['id']}: {r['text']}"
+        if r.get("where"):
+            line += f"  [normally found in: {', '.join(r['where'])}]"
+        out.append(line)
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Reading the brief with the model, and using the code above as the floor.
+#
+# Everything above is pattern matching, and it is fitted to the 29 public dev
+# briefs. The hidden set is 56 tasks weighted differently by discipline, so
+# patterns tuned on English phrasing here are the part most likely not to
+# travel. A model reads the brief far better than a regex, and it also knows
+# something no word list of mine does: where in an engineering record a given
+# value normally lives.
+#
+# The danger is that the agent ends up writing its own exam. If the model both
+# sets the requirements and later judges whether it met them, a lenient list is
+# an easy pass - which is how run 11 failed, one level up. Three guards:
+#
+#   frozen   the list is taken once, before any work, and never revised
+#   floor    an explicit ask the parser found is appended if the model missed it
+#   fallback malformed or empty output falls back to the parser entirely
+# ---------------------------------------------------------------------------
+
+PROMPT = """Read this engineering brief and list what it asks for.
+
+Return ONLY a JSON array, no prose around it. One object per thing the brief
+asks you to determine, decide, produce or answer. Merge duplicates. At most
+{max} items, ordered as the brief raises them.
+
+Each object:
+  "text"  one sentence, in your words, naming exactly what has to be settled
+  "terms" 3-8 lowercase search terms that would appear in a record answering
+          it - include any drawing number, comment id, permit or item code
+          verbatim, and the engineering term even if the brief words it
+          loosely (a brief saying "holds up" about a spillway means capacity,
+          freeboard, weir, discharge)
+  "where" 2-5 lowercase words naming the kind of record or section this is
+          normally found in - for example "design criteria", "general notes",
+          "calculation sheet", "acceptance letter", "specification",
+          "detail", "schedule", "correspondence"
+
+Do not answer any of them. Do not invent requirements the brief does not make.
+Housekeeping is not a requirement: where to save the file, formatting, units
+conventions, or statements about how the work is graded.
+
+BRIEF:
+{brief}
+"""
+
+MAX_TERMS = 10
+
+
+def prompt(brief, max_items=MAX_REQUIREMENTS):
+    return PROMPT.format(max=max_items, brief=(brief or "")[:12000])
+
+
+def _coerce(obj, n):
+    """One model object into our requirement shape, or None."""
+    if not isinstance(obj, dict):
+        return None
+    text = _clean(str(obj.get("text") or ""))[:220]
+    if len(text) < 8:
+        return None
+    raw = obj.get("terms") or []
+    if isinstance(raw, str):
+        raw = re.split(r"[,;]\s*", raw)
+    terms = {}
+    for t in list(raw)[:MAX_TERMS]:
+        w = _clean(str(t)).lower()
+        if len(w) >= 2 and w not in STOP:
+            terms[w] = 6.0 if CODE.match(w) else 1.0
+    if not terms:
+        terms = terms_of(text)
+    if not terms:
+        return None
+    where = obj.get("where") or []
+    if isinstance(where, str):
+        where = re.split(r"[,;]\s*", where)
+    where = [_clean(str(w)).lower() for w in list(where)[:5] if _clean(str(w))]
+    return {"id": f"R{n}", "text": text, "terms": terms,
+            "where": where,
+            "constraint": any(c in (text + " " + " ".join(where)).lower()
+                              for c in CONSTRAINT_WORDS),
+            "source": "model"}
+
+
+def _covered(req, adopted):
+    """True if some adopted requirement already asks this.
+
+    Compared against the adopted requirement's text as well as its terms. The
+    parser's terms are whatever words the brief happened to use ("holds up"),
+    while a model's are the engineering ones ("capacity", "freeboard"), so
+    term-to-term overlap alone reads two phrasings of one question as two
+    questions and bloats the list with near-duplicates.
+    """
+    mine = set(req["terms"])
+    if not mine:
+        return True
+    codes = {t for t in mine if CODE.match(t)}
+    for a in adopted:
+        hay = set(a["terms"]) | set(_WORD.findall(a["text"].lower()))
+        if codes & hay:
+            return True
+        if len(mine & hay) / len(mine) >= 0.34:
+            return True
+    return False
+
+
+def adopt(raw_text, brief, max_items=MAX_REQUIREMENTS):
+    """Model output plus the parser as a floor. Returns (reqs, how)."""
+    floor = parse(brief)
+    items = []
+    text = raw_text if isinstance(raw_text, str) else ""
+    m = re.search(r"\[.*\]", text, re.S)
+    if m:
+        try:
+            import json
+            data = json.loads(m.group(0))
+            if isinstance(data, list):
+                for obj in data[:max_items]:
+                    got = _coerce(obj, len(items) + 1)
+                    if got:
+                        items.append(got)
+        except Exception:
+            items = []
+    if not items:
+        for r in floor:
+            r["where"] = []
+            r["source"] = "parser"
+        return floor, "parser (the model's list could not be used)"
+
+    added = 0
+    for r in floor:
+        if len(items) >= max_items:
+            break
+        if not _covered(r, items):
+            r = dict(r, id=f"R{len(items) + 1}", where=[], source="parser-floor")
+            items.append(r)
+            added += 1
+    for i, r in enumerate(items, 1):
+        r["id"] = f"R{i}"
+    how = f"model ({len(items) - added})"
+    if added:
+        how += f" + {added} the parser found and the model missed"
+    return items, how
