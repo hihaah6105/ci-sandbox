@@ -446,7 +446,7 @@ async def solve(session) -> str:
     try:
         ask = [{"role": "system", "content": "You read engineering briefs precisely."},
                {"role": "user", "content": needs_mod.prompt(brief)}]
-        said = await asyncio.to_thread(client.chat, ask, [], 2000)
+        said = await asyncio.to_thread(client.chat, ask, [], 6000)
         reqs, reqs_how = needs_mod.adopt(said.get("text") or "", brief)
         try:
             u = said["usage"]
@@ -602,10 +602,26 @@ async def solve(session) -> str:
                             out = f"[{sec_id}] {pick['loc']} - {pick['label']}\n\n{body}"
                             st.note_file(pth, f"read {sec_id}: {pick['label'][:40]}")
             elif name == "read_file":
-                p = contract_mod.resolve(str(args.get("path", "")), workdir)
-                b = await _read(session, p)
-                out = "not found" if b is None else state_mod.clip(b.decode("utf8", "replace"))
-                st.note_file(p, "read")
+                pth_r = contract_mod.resolve(str(args.get("path", "")), workdir)
+                low_r = pth_r.lower()
+                # Run 13 called read_file on output/submission.zip fifteen
+                # times. A zip read as text is mojibake: it answers nothing and
+                # is charged for every time. Point at the tool that works.
+                if low_r.endswith(".zip"):
+                    out = (f"{pth_r} is a zip. Reading it as text returns binary "
+                           "noise. Use `unzip -l` for its members and "
+                           "`unzip -p <zip> <member>` for one member's contents.")
+                elif low_r.endswith((".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx")):
+                    out = (f"{pth_r} is not a text file. Call outline on it to see "
+                           "its pages, sheets or headings, then read_section for "
+                           "the part you want.")
+                elif low_r.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")):
+                    out = f"{pth_r} is an image. Use look_at_page to see it."
+                else:
+                    b = await _read(session, pth_r)
+                    out = ("not found" if b is None
+                           else state_mod.clip(b.decode("utf8", "replace")))
+                    st.note_file(pth_r, "read")
             elif name == "write_file":
                 p = contract_mod.resolve(str(args.get("path", "")), workdir)
                 if p.lower().endswith(BINARY_EXT):

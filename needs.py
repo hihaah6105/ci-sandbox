@@ -256,6 +256,41 @@ def prompt(brief, max_items=MAX_REQUIREMENTS):
     return PROMPT.format(max=max_items, brief=(brief or "")[:12000])
 
 
+def _load_array(text):
+    """The JSON array in a model reply, repaired if it was cut off.
+
+    Run 13 fell back to the parser with "the model's list could not be used"
+    on a task whose brief raises twelve requirements. A list that long does not
+    fit in a small reply budget, and a truncated array is not valid JSON, so
+    every requirement the model found was thrown away. Salvaging the complete
+    objects keeps the ones it did finish.
+    """
+    import json
+    start = text.find("[")
+    if start < 0:
+        return []
+    body = text[start:]
+    end = body.rfind("]")
+    if end > 0:
+        try:
+            got = json.loads(body[:end + 1])
+            if isinstance(got, list):
+                return got
+        except Exception:
+            pass
+    # Truncated: close the array after the last complete object.
+    cut = body.rfind("}")
+    while cut > 0:
+        try:
+            got = json.loads(body[:cut + 1] + "]")
+            if isinstance(got, list) and got:
+                return got
+        except Exception:
+            pass
+        cut = body.rfind("}", 0, cut)
+    return []
+
+
 def _coerce(obj, n):
     """One model object into our requirement shape, or None."""
     if not isinstance(obj, dict):
@@ -313,18 +348,11 @@ def adopt(raw_text, brief, max_items=MAX_REQUIREMENTS):
     floor = parse(brief)
     items = []
     text = raw_text if isinstance(raw_text, str) else ""
-    m = re.search(r"\[.*\]", text, re.S)
-    if m:
-        try:
-            import json
-            data = json.loads(m.group(0))
-            if isinstance(data, list):
-                for obj in data[:max_items]:
-                    got = _coerce(obj, len(items) + 1)
-                    if got:
-                        items.append(got)
-        except Exception:
-            items = []
+    data = _load_array(text)
+    for obj in (data or [])[:max_items]:
+        got = _coerce(obj, len(items) + 1)
+        if got:
+            items.append(got)
     if not items:
         for r in floor:
             r["where"] = []

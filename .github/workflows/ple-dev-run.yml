@@ -149,8 +149,27 @@ jobs:
           if [ "${{ inputs.config }}" != "submission.yaml" ]; then
             cp "${{ inputs.config }}" submission.yaml
           fi
+          # Run 13 ran 138 steps with max_steps set to 80, because
+          # PLE_MAX_STEPS was exported on the runner and the harness reads it
+          # inside the task container, which only receives what the kit puts in
+          # serve.env. The same trap as the 401 in run 10. The settings that
+          # belong to our harness travel in the serve command itself, which is
+          # ours to write.
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" <<'PY'
+          import io, re, sys
+          steps, minutes = sys.argv[1], sys.argv[2]
+          p = "submission.yaml"
+          s = io.open(p, encoding="utf8").read()
+          m = re.search(r"^serve:\s*(.+)$", s, re.M)
+          cmd = m.group(1).strip()
+          cmd = re.sub(r"^env(?:\s+\S+=\S+)+\s+", "", cmd)
+          s = s[:m.start(1)] + (
+              f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} {cmd}"
+          ) + s[m.end(1):]
+          io.open(p, "w", encoding="utf8", newline="\n").write(s)
+          PY
           echo "--- active submission.yaml ---"
-          grep -E '^(name|model_api|model_base_url):' submission.yaml
+          grep -E '^(name|model_api|model_base_url|serve):' submission.yaml
 
       # Run 10 spent 16 minutes building a task image and then died at step 1
       # on HTTP 401, because the key the kit forwards is chosen by the
