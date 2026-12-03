@@ -170,7 +170,13 @@ def parse(brief):
                 continue
             seen.add(key)
             t = terms_of(clause)
-            if not t:
+            # A clause with one generic term is a fragment, not a requirement:
+            # "give the basis", "what it rests on", "what would settle it".
+            # Tested against the baseline archive, these three fragments alone
+            # caused the completeness check to refuse two known-good
+            # deliverables, one of which scored 1.000. They are also useless
+            # for ranking - "settle" matches nothing worth reading.
+            if len(t) < 2 and not any(CODE.match(x) for x in t):
                 continue
             reqs.append({
                 "id": f"R{len(reqs) + 1}",
@@ -339,3 +345,28 @@ def adopt(raw_text, brief, max_items=MAX_REQUIREMENTS):
     if added:
         how += f" + {added} the parser found and the model missed"
     return items, how
+
+
+def unaddressed(reqs, text):
+    """Frozen requirements whose terms appear nowhere in the deliverable.
+
+    Deliberately generous: one matching term is enough. The terms came from the
+    model when it read the brief and include drawing numbers, comment ids and
+    the engineering word for the thing asked about, so a requirement that has
+    genuinely been answered will almost always carry one of them. The point is
+    to catch a requirement that was never touched at all - the run-11 failure,
+    where the memo simply never did the spillway sizing - not to judge how well
+    an answer was written. Judging quality is the grader's job, and a stricter
+    rule here would start refusing good work.
+    """
+    low = (text or "").lower()
+    missing = []
+    for r in reqs or []:
+        terms = list((r.get("terms") or {}))
+        # One term is not enough evidence to declare a requirement untouched,
+        # whoever supplied it. A model list normally carries three to eight.
+        if len(terms) < 2:
+            continue
+        if not any(t in low for t in terms):
+            missing.append(r)
+    return missing

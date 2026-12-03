@@ -291,6 +291,51 @@ async def _gate(session, con, created, final, workdir="/"):
     return gate_mod.check(con, read, final=final, extra_paths=created, output_files=listing)
 
 
+# A whole-document dump, as the model habitually writes it. Run 12 called
+# `outline` and `read_section` zero times in 61 steps and used pdftotext plus
+# sed throughout, so declaring a better tool and asking for it in the system
+# prompt is not enough. The first dump of a document is answered with that
+# document's outline instead of its text. Only the first: this redirects a
+# habit, it never blocks the shell, and a second attempt goes straight through.
+_DUMP = re.compile(
+    r"""pdftotext\b[^|;&]*?(?:["']([^"']+\.pdf)["']|(\S+\.pdf))""", re.I)
+# A dump already aimed at one part of the file is not the problem.
+_TARGETED = re.compile(r"-f\s*\d|-l\s*\d|sed\s+-n|grep\b|head\b|tail\b", re.I)
+
+
+def _dump_target(command):
+    """The PDF a command would dump whole, or None."""
+    if _TARGETED.search(command or ""):
+        return None
+    m = _DUMP.search(command or "")
+    if not m:
+        return None
+    return m.group(1) or m.group(2)
+
+
+async def _delivered_text(session, con, workdir):
+    """Readable text of everything the contract asks for, concatenated."""
+    out = []
+    for path in (con.get("deliverables") or []):
+        try:
+            blob = await _read(session, contract_mod.resolve(path, workdir))
+        except Exception:
+            blob = None
+        if not blob:
+            continue
+        name = path.rsplit("/", 1)[-1]
+        chars = gate_mod.readable_text(blob, name)
+        if isinstance(chars, int):
+            # readable_text returns a count; pull the text itself for matching.
+            try:
+                out.append(gate_mod.readable_blob(blob, name) or "")
+            except Exception:
+                out.append(blob.decode("utf8", "replace"))
+        else:
+            out.append(blob.decode("utf8", "replace"))
+    return "\n".join(out)
+
+
 async def _outline_of(session, path, cache):
     """Index a document once and keep it. Returns (sections, note)."""
     if path in cache:
@@ -306,7 +351,10 @@ async def _outline_of(session, path, cache):
         # pdftotext -layout keeps the page breaks, which is the structure.
         r = await session.exec(
             f"pdftotext -layout {json.dumps(path)} - 2>/dev/null", timeout_sec=300)
-        text = r.get("output") or ""
+        # A failed extraction returns the shell's complaint, not the document.
+        # Without this check that complaint becomes a one-section "outline",
+        # and the redirect below answers a real command with it.
+        text = (r.get("output") or "") if r.get("exit_code") in (0, None) else ""
         if not text.strip():
             note = ("no text layer - this looks like a scan or a vector drawing; "
                     "use look_at_page for it")
@@ -433,6 +481,7 @@ async def solve(session) -> str:
     outlines = {}        # path -> sections, indexed once
     reads = {}           # (path, section) -> {"n", "first"}
     digests = {}         # sha1(observation) -> (step, what produced it)
+    redirected = set()   # documents whose first whole-file dump became an outline
     exit_reason = "steps"
     # Run 8: the agent read for 23 steps and never wrote the memo. The briefs
     # themselves ask for an early version ("within your first ~N steps"), which
@@ -495,6 +544,23 @@ async def solve(session) -> str:
             name, args = call["name"], call["args"]
             out = ""
             if name == "bash":
+                target = _dump_target(str(args.get("command", "")))
+                if target and target not in outlines and target not in redirected:
+                    redirected.add(target)
+                    secs, note = await _outline_of(session, target, outlines)
+                    # One section is not a table of contents; it tells the
+                    # model nothing it could not get by reading the file.
+                    if len(secs) >= 2:
+                        st.add_note(f"step {steps}: dump of {target} answered with its outline")
+                        out = ("Before dumping the whole file, here is what is in it. "
+                               "Read the part you want with read_section rather than "
+                               "extracting it all and hunting with sed.\n\n"
+                               + outline_mod.render(target, secs, reqs,
+                                                    needs_mod.CONSTRAINT_WORDS)
+                               + "\n\n(Run the same command again if you really do "
+                                 "need the whole text.)")
+                        conv.add("user", f"[{name}] {state_mod.clip(out)}")
+                        continue
                 r = await session.exec(str(args.get("command", "")), timeout_sec=300)
                 out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
                        + state_mod.clip(r.get("output")))
@@ -641,6 +707,16 @@ async def solve(session) -> str:
             elif name == "done":
                 verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
                 said = gate_mod.unfinished_language(str(args.get("summary") or ""))
+                # Three states, not two: nothing written at all (the gate's
+                # placeholder check), something written with a requirement
+                # never touched (here), and done. Run 12 stopped at step 35 of
+                # 80 with the brief's central question unanswered.
+                missing = []
+                try:
+                    delivered = await _delivered_text(session, con, workdir)
+                    missing = needs_mod.unaddressed(reqs, delivered)
+                except Exception as e:
+                    _dbg(f"completeness check skipped: {e}")
                 left_now = session.time_left()
                 spare = (steps < MAX_STEPS - 5
                          and (left_now is None or left_now > RESERVE_SEC * 2))
@@ -648,17 +724,24 @@ async def solve(session) -> str:
                     out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
                            + gate_mod.report(verdict, findings))
                     st.add_check("done refused by gate", verdict)
-                elif len(said) >= 2 and spare and pushed_back < MAX_PUSHBACK:
+                elif (len(said) >= 2 or missing) and spare and pushed_back < MAX_PUSHBACK:
                     # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
                     # on a memo whose own closing section said the spillway
                     # sizing the brief asked for had not been done. The gate
                     # passed because the file opened. Budget that is left over
                     # is budget to finish the work with.
                     pushed_back += 1
-                    st.add_note(f"done refused at step {steps}: self-reported unfinished "
-                                f"({', '.join(said)})")
-                    out = ("REFUSED: your own summary says the work is not finished - it says "
-                           + "; ".join('\"%s\"' % x for x in said)
+                    st.add_note(f"done refused at step {steps}: "
+                                + (f"self-reported unfinished ({', '.join(said)}); " if said else "")
+                                + (f"untouched {[r['id'] for r in missing]}" if missing else ""))
+                    why = []
+                    if len(said) >= 2:
+                        why.append("your own summary says the work is not finished - it says "
+                                   + "; ".join('"%s"' % x for x in said))
+                    for r in missing:
+                        why.append(f"the deliverable says nothing about {r['id']} "
+                                   f"({r['text'][:90]})")
+                    out = ("REFUSED: " + "; and ".join(why)
                            + f". You have {MAX_STEPS - steps} steps left. Take each question the "
                              "brief asks, in turn, and write the answer into the deliverable with "
                              "the calculation and the record it came from. Then call done again. "
@@ -713,7 +796,8 @@ async def solve(session) -> str:
     stats = conv.stats()
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
                  exit_reason=exit_reason, documents_written=sorted(drafted),
-                 requirements=len(reqs), requirements_from=reqs_how)
+                 requirements=len(reqs), requirements_from=reqs_how,
+                 pushed_back=pushed_back)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))

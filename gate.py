@@ -57,6 +57,32 @@ def readable_text(blob, name):
     return None
 
 
+def readable_blob(blob, name):
+    """The text itself, for matching against the brief's requirements.
+
+    readable_text answers "how much"; this answers "what". Same extraction, so
+    the two can never disagree about whether a document says something.
+    """
+    low = (name or "").lower()
+    try:
+        if low.endswith((".txt", ".md", ".csv", ".json", ".py", ".html", ".xml")):
+            return blob.decode("utf8", "replace")
+        if low.endswith((".docx", ".xlsx", ".pptx")):
+            out = []
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                for item in z.namelist():
+                    if not (item.endswith(".xml") and
+                            ("document" in item or "sheet" in item or "slide" in item
+                             or "sharedStrings" in item)):
+                        continue
+                    out.append(b" ".join(_TAG.sub(b" ", z.read(item)).split())
+                               .decode("utf8", "replace"))
+            return "\n".join(out)
+    except Exception:
+        return ""
+    return blob.decode("utf8", "replace")
+
+
 def _has_marker(blob, depth=0):
     if PLACEHOLDER_MARK.encode() in blob:
         return True

@@ -1,5 +1,12 @@
 __pycache__/
 *.pyc
-artifacts/
 runs/
 .env
+
+# artifacts/ is deliberately NOT ignored. The kit requires the
+# harness's dev-set artifacts to be committed with it (kit/check.py:
+# "commit it with the harness"), and they are the evidence behind the
+# Stage 1 writeup's score-vs-cost and failure-breakdown figures.
+# kit/artifacts.py bundle_excluded() keeps them out of the bundle that
+# is mounted in the task container, so the solving agent still cannot
+# read its own prior artifacts.
