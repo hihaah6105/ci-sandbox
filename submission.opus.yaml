@@ -1,0 +1,27 @@
+# Paid development runs against Claude Opus 5.5. Local dev only.
+#
+# WHY THIS EXISTS: every score we have conflates the model with the harness.
+# The baseline archive we keep comparing against was produced by
+# google-cloud/claude-opus-5-5, so "baseline 0.622 vs our 0.108" has been
+# Opus 5.5 against Haiku 5.5, not harness against harness. One run of this
+# config on one task separates the two for the first time.
+#
+# COST, at Anthropic's published rates ($4/MTok in, $20/MTok out, verified
+# 2026-12-03). Our measured run-12 profile was 447,078 in and 60,452 out:
+#
+#   expected, same profile      ~$3.00 per task
+#   ceiling, all 80 steps used  ~$6.80 per task
+#
+# That is 12-27% of the $25 budget in a single task, against $0.075 for the
+# same task on Haiku. Do not run this config casually or across many tasks.
+#
+# The paper's own figure for Claude Opus 5.5 in Claude Code is $17.18 per
+# task at 27M tokens. Our bounded state uses about 508K, so the same model
+# costs us roughly a fifth of that - which is the whole point of the cost
+# axis in the Stage 2 Pareto ranking.
+name: contract-first-opus
+model_api: anthropic/claude-opus-5-5
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py

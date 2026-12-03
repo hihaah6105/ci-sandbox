@@ -40,6 +40,7 @@ on:
         options:
           - submission.yaml
           - submission.haiku.yaml
+          - submission.opus.yaml
       max_steps:
         description: 'Hard cap on agent steps = model requests. OpenRouter free allows 20/min and 50/day (1,000 after a one-off $10). Use 12 for a plumbing test; 160 for a real run.'
         required: true
@@ -157,7 +158,7 @@ jobs:
       # tiny call here (max_tokens 1, a few cents per million) turns that into
       # a 60-second failure. Only the status code is ever printed.
       - name: Check the Anthropic key before building anything
-        if: inputs.config == 'submission.haiku.yaml'
+        if: inputs.config != 'submission.yaml'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
