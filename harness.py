@@ -51,6 +51,10 @@ PUSH_EVERY = int(os.environ.get("PLE_PUSH_EVERY", "5"))  # re-insist this often
 # How many times `done` may be refused for self-reported incomplete work.
 # Capped so a model that always hedges cannot be held in the loop forever.
 MAX_PUSHBACK = int(os.environ.get("PLE_MAX_PUSHBACK", "2"))
+# Refusals when the deterministic gate says the package is wrong. Its
+# complaints are concrete, so a few retries are worth paying for - but not
+# the whole budget. See gate_refused in solve().
+MAX_GATE_REFUSALS = int(os.environ.get("PLE_MAX_GATE_REFUSALS", "3"))
 # How many times the same section may be served before the harness answers
 # with a pointer instead. Two, so a deliberate re-check still works and the
 # third identical request does not.
@@ -297,17 +301,34 @@ async def _gate(session, con, created, final, workdir="/"):
 # prompt is not enough. The first dump of a document is answered with that
 # document's outline instead of its text. Only the first: this redirects a
 # habit, it never blocks the shell, and a second attempt goes straight through.
-_DUMP = re.compile(
-    r"""pdftotext\b[^|;&]*?(?:["']([^"']+\.pdf)["']|(\S+\.pdf))""", re.I)
-# A dump already aimed at one part of the file is not the problem.
-_TARGETED = re.compile(r"-f\s*\d|-l\s*\d|sed\s+-n|grep\b|head\b|tail\b", re.I)
+# It only ever matched pdftotext on a .pdf, and the dev briefs name .xlsx 23
+# times and .docx 14 against .pdf 4 - so the habit it was built to redirect
+# went straight through on nearly every task. These are the ways a model
+# actually dumps a compound document, and the formats where reading the whole
+# thing is expensive and an outline genuinely helps.
+_DUMPERS = re.compile(
+    r"pdftotext\b|unzip\b|strings\b|antiword\b|catdoc\b|--convert-to\b"
+    r"|docx2txt\b|xlsx2csv\b|in2csv\b|textract\b"
+    r"|docx\.Document|load_workbook|read_excel|get_sheet|BeautifulSoup"
+    r"|extract_text|PdfReader|fitz\.open|Presentation\(", re.I)
+_DOCPATH = re.compile(
+    r"""["']([^"']+\.(?:pdf|docx|xlsx|xlsm|pptx|doc|xls))["']"""
+    r"""|(\S+\.(?:pdf|docx|xlsx|xlsm|pptx|doc|xls))\b""", re.I)
+# A dump already aimed at one part of the file is not the problem; nor is a
+# command that is writing the file rather than reading it.
+_TARGETED = re.compile(
+    r"-f\s*\d|-l\s*\d|sed\s+-n|grep\b|head\b|tail\b|\bwc\b"
+    r"|>\s*\S+\.(?:pdf|docx|xlsx|xlsm|pptx)|\bsave\(|\bzipfile\.ZipFile\(", re.I)
 
 
 def _dump_target(command):
-    """The PDF a command would dump whole, or None."""
-    if _TARGETED.search(command or ""):
+    """The document a command would dump whole, or None."""
+    c = command or ""
+    if _TARGETED.search(c):
         return None
-    m = _DUMP.search(command or "")
+    if not _DUMPERS.search(c):
+        return None
+    m = _DOCPATH.search(c)
     if not m:
         return None
     return m.group(1) or m.group(2)
@@ -486,6 +507,12 @@ async def solve(session) -> str:
     looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
     pushed_back = 0
+    # The gate-FAIL refusal used to be unbounded: a deliverable the gate cannot
+    # accept (a path it does not recognise, a placeholder marker that survives a
+    # rewrite) made every later `done` bounce, so the run burned every remaining
+    # step and ended on the step cap instead of finishing. Three tries, then the
+    # run ends and the final message says plainly what the gate still objects to.
+    gate_refused = 0
     outlines = {}        # path -> sections, indexed once
     reads = {}           # (path, section) -> {"n", "first"}
     digests = {}         # sha1(observation) -> (step, what produced it)
@@ -754,9 +781,15 @@ async def solve(session) -> str:
                 left_now = session.time_left()
                 spare = (steps < MAX_STEPS - 5
                          and (left_now is None or left_now > RESERVE_SEC * 2))
-                if verdict == gate_mod.FAIL:
+                if verdict == gate_mod.FAIL and gate_refused < MAX_GATE_REFUSALS and spare:
+                    gate_refused += 1
                     out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
-                           + gate_mod.report(verdict, findings))
+                           + gate_mod.report(verdict, findings)
+                           + f"\n\nThis is refusal {gate_refused} of {MAX_GATE_REFUSALS}. "
+                             "Fix what it names and call done again. After that the run ends "
+                             "with whatever is on disk, so if the gate is objecting to "
+                             "something you cannot fix, write the deliverable as completely "
+                             "as the records allow and say in your summary what is wrong.")
                     st.add_check("done refused by gate", verdict)
                 elif (len(said) >= 2 or missing or junk) and spare and pushed_back < MAX_PUSHBACK:
                     # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
@@ -852,7 +885,7 @@ async def solve(session) -> str:
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
                  exit_reason=exit_reason, documents_written=sorted(drafted),
                  requirements=len(reqs), requirements_from=reqs_how,
-                 pushed_back=pushed_back)
+                 pushed_back=pushed_back, gate_refused=gate_refused)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))

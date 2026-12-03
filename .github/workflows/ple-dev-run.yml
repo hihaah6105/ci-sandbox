@@ -184,12 +184,18 @@ jobs:
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::error::ANTHROPIC_API_KEY secret is empty or not set"; exit 1
           fi
+          # Probe the model this run will actually use, not a hard-coded one.
+          # A key that works for Haiku says nothing about whether Opus is
+          # available on this account, and finding that out after a 17-minute
+          # image build is the expensive way to learn it.
+          MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|.*/||')
+          echo "probing $MODEL"
           code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
             https://api.anthropic.com/v1/messages \
             -H 'content-type: application/json' \
             -H 'anthropic-version: 2023-06-01' \
             -H "x-api-key: $ANTHROPIC_API_KEY" \
-            --data '{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}')
+            --data "{\"model\":\"$MODEL\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
           echo "preflight HTTP $code"
           if [ "$code" != "200" ]; then
             echo "--- response (no key is echoed) ---"

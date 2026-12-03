@@ -120,6 +120,20 @@ def readable_blob(blob, name):
     """
     low = (name or "").lower()
     try:
+        # A zip read as text is mojibake. 13 of the 29 dev tasks deliver a
+        # submission.zip, so without this the completeness check was comparing
+        # the brief's requirements against binary noise and calling every one
+        # of them untouched.
+        if low.endswith(".zip"):
+            out = []
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                for item in z.namelist():
+                    if item.lower().endswith((".csv", ".tsv", ".json", ".md",
+                                              ".txt", ".yaml", ".yml")):
+                        out.append(z.read(item).decode("utf8", "replace"))
+                    elif item.lower().endswith((".docx", ".xlsx")):
+                        out.append(readable_blob(z.read(item), item) or "")
+            return "\n".join(out)
         if low.endswith((".txt", ".md", ".csv", ".json", ".py", ".html", ".xml")):
             return blob.decode("utf8", "replace")
         if low.endswith((".docx", ".xlsx", ".pptx")):
