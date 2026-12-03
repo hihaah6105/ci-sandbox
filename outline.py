@@ -23,6 +23,7 @@ import re
 import zipfile
 
 TAG = re.compile(r"<[^>]+>")
+_SLIDE = re.compile(r"ppt/slides/slide\d+\.xml$", re.I)
 MAX_SECTIONS = 60            # a 600-page plan set must not flood the state
 LABEL_CHARS = 90
 MIN_SECTION_CHARS = 20
@@ -181,6 +182,49 @@ def from_eml(text):
              "loc": "message body", "text": head + "\n\n" + body}]
 
 
+def from_zip(name, blob):
+    """Sections for an archive or an archive-backed document.
+
+    For a .pptx, one section per slide. For a plain .zip, one section per
+    member that carries readable text, so `outline` on a submission package or
+    a drawing set says what is in it instead of returning binary.
+    """
+    out = []
+    try:
+        z = zipfile.ZipFile(io.BytesIO(blob))
+    except Exception:
+        return []
+    names = [n for n in z.namelist() if not n.endswith("/")]
+    slides = sorted(n for n in names if _SLIDE.match(n))
+    if slides:
+        for i, n in enumerate(slides, 1):
+            try:
+                raw = z.read(n).decode("utf8", "replace")
+            except Exception:
+                continue
+            body = _clean(" ".join(re.findall(r"<a:t>(.*?)</a:t>", raw, re.S)))
+            if not body:
+                body = _clean(re.sub(r"<[^>]+>", " ", raw))
+            out.append({"id": f"s{i}", "label": _label(body, f"slide {i}"),
+                        "loc": f"slide {i}", "text": body})
+        return out[:MAX_SECTIONS]
+    for i, n in enumerate(sorted(names), 1):
+        low = n.lower()
+        if low.endswith((".csv", ".tsv", ".json", ".md", ".txt", ".yaml", ".yml",
+                         ".xml", ".dxf", ".py")):
+            try:
+                body = _clean(z.read(n).decode("utf8", "replace"))
+            except Exception:
+                body = ""
+        else:
+            try:
+                body = f"[{len(z.read(n))} bytes, not text]"
+            except Exception:
+                body = "[unreadable]"
+        out.append({"id": f"s{i}", "label": n, "loc": f"member {n}", "text": body})
+    return out[:MAX_SECTIONS]
+
+
 def index(name, blob=None, text=None):
     """Sections of one document. Pass bytes for Office files, text otherwise."""
     low = (name or "").lower()
@@ -189,6 +233,11 @@ def index(name, blob=None, text=None):
             return from_xlsx(blob)
         if low.endswith((".docx", ".doc")) and blob:
             return from_docx(blob)
+        # A zip-based format fed to the text splitter becomes one section of
+        # mojibake, and the model cannot tell that from a document that really
+        # says that. The same failure the gate had on submission.zip.
+        if low.endswith((".pptx", ".odt", ".odp", ".ods", ".zip")) and blob:
+            return from_zip(name, blob)
         if low.endswith(".eml"):
             return from_eml(text if text is not None
                             else (blob or b"").decode("utf8", "replace"))

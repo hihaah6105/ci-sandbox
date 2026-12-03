@@ -36,7 +36,11 @@ MAX_PAGES_PER_FILE = int(os.environ.get("PLE_VISION_PAGES_PER_FILE", "3"))
 RENDER_DPI = int(os.environ.get("PLE_VISION_DPI", "110"))
 MAX_IMAGE_BYTES = int(os.environ.get("PLE_VISION_MAX_BYTES", "4000000"))
 
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp",
+             # Scanned drawing sets are routinely TIFF. The API takes only
+             # png/jpeg/gif/webp, so these go through soffice to PNG rather
+             # than straight to the model.
+             ".tif", ".tiff", ".bmp")
 RENDERABLE = (".pdf", ".docx", ".xlsx", ".pptx", ".odt")
 # Sheet references the brief may name: L-4, C-9, S-101, A-2.
 SHEET_REF = re.compile(r"\b([A-Z]{1,2})-?(\d{1,3})\b")
@@ -122,6 +126,18 @@ def render_command(path, page, out_dir):
         return (f'mkdir -p {_q(out_dir)} && pdftoppm -png -r {RENDER_DPI} '
                 f'-f {page} -l {page} -singlefile {_q(p)} {_q(stem)}',
                 stem + ".png")
+    if ext in IMAGE_EXT:
+        # A photo or a scanned sheet dropped into the corpus is already a page.
+        # Without this, look_at_page refused it as "not page-based" and the only
+        # other route was read_file, which returns mojibake - so a nameplate
+        # photo or a marked-up scan was unreadable by any tool we offer.
+        # PNG and JPEG go straight through; the rest are normalised by soffice's
+        # converter, which handles them as images.
+        if ext in (".png", ".jpg", ".jpeg"):
+            return (f'test -f {_q(p)}', p)
+        return (f'mkdir -p {_q(out_dir)} && soffice --headless --convert-to png '
+                f'--outdir {_q(out_dir)} {_q(p)} >/dev/null 2>&1',
+                os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0] + ".png"))
     if ext in RENDERABLE:
         pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0] + ".pdf")
         return (f'mkdir -p {_q(out_dir)} && soffice --headless --convert-to pdf '
