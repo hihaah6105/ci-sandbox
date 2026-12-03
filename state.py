@@ -27,15 +27,74 @@ def est_tokens(text):
     return int(len(text) / 4)
 
 
-def clip(text, limit=OBS_CLIP):
-    """Keep the head and tail of a long observation; the middle is rarely load-bearing."""
-    if text is None:
-        return ""
-    text = str(text)
+def _blocks(text, size=400):
+    """Split on line boundaries into blocks of roughly `size` characters."""
+    out, cur, n = [], [], 0
+    for line in text.splitlines(True):
+        cur.append(line)
+        n += len(line)
+        if n >= size:
+            out.append("".join(cur))
+            cur, n = [], 0
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def clip(text, limit=OBS_CLIP, terms=None):
+    """Trim an observation to `limit` characters, keeping what was asked for.
+
+    The first version kept the head and the tail and threw away the middle,
+    with a comment claiming the middle is rarely load-bearing. For engineering
+    documents that is backwards: the tables, the numbered conditions and the
+    governing values live in the middle. Run 11 spent roughly 24 of its 41
+    steps re-extracting the same PDFs at shifting line ranges, hunting for a
+    middle that this function had discarded.
+
+    With the brief's requirement terms in hand, blocks that mention them are
+    kept and the rest is dropped, with a marker saying how much is missing so
+    the agent knows to ask for a section rather than assume it has everything.
+    Without terms it falls back to head-and-tail, which is still better than
+    the head alone.
+    """
+    text = text if isinstance(text, str) else str(text)
     if len(text) <= limit:
         return text
-    head, tail = int(limit * 0.7), int(limit * 0.3)
-    return (text[:head] + f"\n...[{len(text) - limit} characters omitted]...\n" + text[-tail:])
+    head_room = max(400, int(limit * 0.2))
+    head = text[:head_room]
+    if not terms:
+        tail = int((limit - head_room) * 0.4)
+        mid = limit - head_room - tail
+        return (head + text[head_room:head_room + mid]
+                + f"\n...[{len(text) - limit} characters not shown]...\n"
+                + text[-tail:])
+
+    blocks = _blocks(text[head_room:])
+    scored = []
+    for i, b in enumerate(blocks):
+        low = b.lower()
+        score = sum(w for t, w in terms.items() if t in low)
+        scored.append((score, i, b))
+    keep, used = set(), len(head)
+    for score, i, b in sorted(scored, key=lambda r: (-r[0], r[1])):
+        if score <= 0 or used + len(b) > limit:
+            continue
+        keep.add(i)
+        used += len(b)
+    out, dropped = [head], 0
+    for i, b in enumerate(blocks):
+        if i in keep:
+            if dropped:
+                out.append(f"\n...[{dropped} characters not shown; "
+                           "read_section for the whole part]...\n")
+                dropped = 0
+            out.append(b)
+        else:
+            dropped += len(b)
+    if dropped:
+        out.append(f"\n...[{dropped} characters not shown; "
+                   "read_section for the whole part]...\n")
+    return "".join(out)
 
 
 class State:
@@ -162,8 +221,9 @@ def _redact(msgs):
 class Conversation:
     """Builds the message list for each model call, in either mode."""
 
-    def __init__(self, system, state):
+    def __init__(self, system, state, fixed=""):
         self.system, self.state = system, state
+        self.fixed = fixed or ""   # brief + requirements; never scrolls, cached
         self.turns = []            # (role, content) in order
         self.peak_tokens = 0
         self.total_prompt_estimate = 0
@@ -187,7 +247,22 @@ class Conversation:
         # rendered. Keeping it for the whole six-turn window re-sent the same
         # page twelve times, which the cost test caught; by then the model has
         # described what it saw and that description is in the state.
+        # The brief and the frozen requirements ride in a second system block,
+        # not as conversation turns. Two reasons, both learned the hard way.
+        #
+        # Correctness: as turns they scrolled out of the window after about six
+        # exchanges, taking the deliverable schema with them. Run 13 then ran
+        # `cat task.md` thirteen times trying to get it back, and still filed a
+        # deliverable missing most of its columns.
+        #
+        # Caching: the cache covers tools, then system, then messages, up to
+        # the marked block. A pinned *user* message would be merged with the
+        # volatile state block by _merge_anthropic and the breakpoint would
+        # land after changing content, caching nothing. A system block is a
+        # separate field and caches cleanly.
         msgs = [{"role": "system", "content": self.system}]
+        if self.fixed:
+            msgs.append({"role": "system", "content": self.fixed, "cache": True})
         for role, content in body:
             if _has_image(content):
                 content = _drop_images(content) if _already_sent(content) else _mark_sent(content)

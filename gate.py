@@ -57,6 +57,61 @@ def readable_text(blob, name):
     return None
 
 
+# Words that are an admission rather than an answer. A data file carrying one
+# of these has not been filled in, whatever its row count. Several PLE graders
+# say so explicitly - cooling-water-flush-plan: "a cell reading TBD, TBA, to be
+# determined, to be advised, NaN, Inf, XXX or <fill in> scores the whole
+# package zero" - but the rule needs no grader to justify it: no engineering
+# schedule is delivered with TBD in it.
+#
+# Deliberately NOT flagged: "n/a", "none", "--" and an empty cell. Those are
+# ordinary ways of saying a column does not apply to a row, and that same brief
+# confirms they "are never penalised". Flagging them would push the agent to
+# invent numbers for columns that should be blank.
+FATAL_CELL = ("tbd", "tba", "to be determined", "to be advised", "nan", "inf",
+              "xxx", "<fill in>", "fill in", "placeholder", "???", "todo")
+_TABULAR = (".csv", ".tsv", ".json")
+
+
+def _cells(text):
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for cell in re.split(r"[,;\t]", line):
+            yield lineno, cell.strip().strip('"').strip()
+
+
+def placeholder_cells(blob, name, limit=12):
+    """(member, line, value) for data cells that are placeholders, not answers.
+
+    Only tabular members are checked. Prose is exempt on purpose: a memo may
+    legitimately contain the sentence "the date is to be determined", and that
+    is a finding, not an unfilled cell.
+    """
+    low = (name or "").lower()
+    found = []
+
+    def scan(member, text):
+        for lineno, cell in _cells(text):
+            c = cell.lower()
+            if c and any(c == f or c.startswith(f) for f in FATAL_CELL):
+                found.append((member, lineno, cell[:40]))
+                if len(found) >= limit:
+                    return True
+        return False
+
+    try:
+        if low.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                for item in z.namelist():
+                    if item.lower().endswith(_TABULAR):
+                        if scan(item, z.read(item).decode("utf8", "replace")):
+                            break
+        elif low.endswith(_TABULAR):
+            scan(name, blob.decode("utf8", "replace"))
+    except Exception:
+        return []
+    return found
+
+
 def readable_blob(blob, name):
     """The text itself, for matching against the brief's requirements.
 

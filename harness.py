@@ -466,9 +466,17 @@ async def solve(session) -> str:
     # Only now, with the brief actually understood, rank the corpus.
     survey = await _survey(session, st, brief, workdir, reqs)
 
-    conv.add("user", f"TASK BRIEF\n\n{brief}")
+    # The brief and the requirements are pinned, not spoken. See
+    # state.Conversation.messages for why: as turns they scrolled away and took
+    # the deliverable schema with them, and they could not be cached.
+    fixed = f"# TASK BRIEF (verbatim, present on every call)\n\n{brief}"
     if reqs:
-        conv.add("user", needs_mod.render(reqs))
+        fixed += "\n\n" + needs_mod.render(reqs)
+    conv.fixed = fixed
+    clip_terms = {}
+    for r in (reqs or []):
+        for t, w in (r.get("terms") or {}).items():
+            clip_terms[t] = max(clip_terms.get(t, 0.0), float(w))
     if survey:
         conv.add("user", retrieval_mod.render(survey))
     steps = 0
@@ -482,6 +490,7 @@ async def solve(session) -> str:
     reads = {}           # (path, section) -> {"n", "first"}
     digests = {}         # sha1(observation) -> (step, what produced it)
     redirected = set()   # documents whose first whole-file dump became an outline
+    seen_lines = set()   # line digests already served, for overlapping re-reads
     exit_reason = "steps"
     # Run 8: the agent read for 23 steps and never wrote the memo. The briefs
     # themselves ask for an early version ("within your first ~N steps"), which
@@ -559,7 +568,7 @@ async def solve(session) -> str:
                                                     needs_mod.CONSTRAINT_WORDS)
                                + "\n\n(Run the same command again if you really do "
                                  "need the whole text.)")
-                        conv.add("user", f"[{name}] {state_mod.clip(out)}")
+                        conv.add("user", f"[{name}] {state_mod.clip(out, terms=clip_terms)}")
                         continue
                 r = await session.exec(str(args.get("command", "")), timeout_sec=300)
                 out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
@@ -727,12 +736,21 @@ async def solve(session) -> str:
                 # placeholder check), something written with a requirement
                 # never touched (here), and done. Run 12 stopped at step 35 of
                 # 80 with the brief's central question unanswered.
-                missing = []
+                missing, junk = [], []
                 try:
                     delivered = await _delivered_text(session, con, workdir)
                     missing = needs_mod.unaddressed(reqs, delivered)
                 except Exception as e:
                     _dbg(f"completeness check skipped: {e}")
+                # A data file carrying TBD, NaN or XXX has not been filled in.
+                # Several graders zero the whole package for one such cell.
+                try:
+                    for path in (con.get("deliverables") or []):
+                        blob = await _read(session, contract_mod.resolve(path, workdir))
+                        if blob:
+                            junk += gate_mod.placeholder_cells(blob, path.rsplit("/", 1)[-1])
+                except Exception as e:
+                    _dbg(f"placeholder scan skipped: {e}")
                 left_now = session.time_left()
                 spare = (steps < MAX_STEPS - 5
                          and (left_now is None or left_now > RESERVE_SEC * 2))
@@ -740,7 +758,7 @@ async def solve(session) -> str:
                     out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
                            + gate_mod.report(verdict, findings))
                     st.add_check("done refused by gate", verdict)
-                elif (len(said) >= 2 or missing) and spare and pushed_back < MAX_PUSHBACK:
+                elif (len(said) >= 2 or missing or junk) and spare and pushed_back < MAX_PUSHBACK:
                     # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
                     # on a memo whose own closing section said the spillway
                     # sizing the brief asked for had not been done. The gate
@@ -757,6 +775,10 @@ async def solve(session) -> str:
                     for r in missing:
                         why.append(f"the deliverable says nothing about {r['id']} "
                                    f"({r['text'][:90]})")
+                    for member, lineno, value in junk[:6]:
+                        why.append(f"{member} line {lineno} reads {value!r}, which is a "
+                                   "placeholder, not an answer - work the number out or "
+                                   "leave the cell blank if it does not apply")
                     out = ("REFUSED: " + "; and ".join(why)
                            + f". You have {MAX_STEPS - steps} steps left. Take each question the "
                              "brief asks, in turn, and write the answer into the deliverable with "
@@ -790,7 +812,24 @@ async def solve(session) -> str:
                     st.add_note(f"step {steps}: {name} repeated step {prev[0]}'s output")
                 else:
                     digests[h] = (steps, name)
-            conv.add("user", f"[{name}] {state_mod.clip(shown)}")
+                    # A hash only catches an exact repeat. Run 11's five
+                    # re-reads were overlapping sed ranges - 500-572, then
+                    # 520-560, then 520-572 - so every one hashed differently
+                    # while being almost entirely text already paid for.
+                    # Comparing line by line catches those.
+                    lines = [hashlib.sha1(x.strip().encode("utf8", "replace")).hexdigest()[:16]
+                             for x in out.splitlines() if len(x.strip()) > 12]
+                    if len(lines) >= 20:
+                        old_n = sum(1 for x in lines if x in seen_lines)
+                        if old_n / len(lines) >= 0.9:
+                            shown = (f"{old_n} of {len(lines)} lines here have already been "
+                                     "read in an earlier step - this is the same material "
+                                     "under a different range. What you have not seen is in "
+                                     "the rest of the file; use outline and read_section to "
+                                     "reach it, or record what you already have.")
+                            st.add_note(f"step {steps}: {name} re-read {old_n}/{len(lines)} known lines")
+                        seen_lines.update(lines)
+            conv.add("user", f"[{name}] {state_mod.clip(shown, terms=clip_terms)}")
         if finished:
             break
 

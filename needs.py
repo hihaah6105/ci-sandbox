@@ -104,7 +104,10 @@ STOP = {
 # A token that looks like a drawing number, comment id, permit or item code.
 CODE = re.compile(r"^(?=.*\d)[A-Za-z]{0,4}[-/]?\d[A-Za-z0-9\-/.]*$")
 
-MAX_REQUIREMENTS = 12
+# 12 capped 4 of the 29 dev briefs, which silently dropped asks the brief
+# really makes. Twenty costs about 700 tokens, and those tokens are in the
+# cached prefix, so they are paid for once per task.
+MAX_REQUIREMENTS = 20
 
 
 def _clean(s):
@@ -253,7 +256,11 @@ MAX_TERMS = 10
 
 
 def prompt(brief, max_items=MAX_REQUIREMENTS):
-    return PROMPT.format(max=max_items, brief=(brief or "")[:12000])
+    # No truncation. The 12,000-character cut here was removing part of 6 of
+    # the 29 dev briefs before the model ever read them - 42% of
+    # heat-rejection-life-cycle-cost - and the deliverable schema usually
+    # sits in the back half. The longest brief is 20,879 characters.
+    return PROMPT.format(max=max_items, brief=(brief or ""))
 
 
 def _load_array(text):
