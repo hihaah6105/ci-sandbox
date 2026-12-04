@@ -68,6 +68,9 @@ MAX_PUSHBACK = int(os.environ.get("PLE_MAX_PUSHBACK", "2"))
 # complaints are concrete, so a few retries are worth paying for - but not
 # the whole budget. See gate_refused in solve().
 MAX_GATE_REFUSALS = int(os.environ.get("PLE_MAX_GATE_REFUSALS", "3"))
+# Malformed or failing tool calls tolerated before the run stops itself
+# and writes an honest final message, rather than looping on errors.
+MAX_TOOL_ERRORS = int(os.environ.get("PLE_MAX_TOOL_ERRORS", "12"))
 # How many times the same section may be served before the harness answers
 # with a pointer instead. Two, so a deliberate re-check still works and the
 # third identical request does not.
@@ -539,6 +542,7 @@ async def solve(session) -> str:
     nagged = False
     pushed_back = 0
     endgame = False
+    tool_errors = 0
     urgent = ""      # pushed to the very end of the next prompt, once
     # The gate-FAIL refusal used to be unbounded: a deliverable the gate cannot
     # accept (a path it does not recognise, a placeholder marker that survives a
@@ -614,253 +618,286 @@ async def solve(session) -> str:
         for call in reply["tool_calls"]:
             name, args = call["name"], call["args"]
             out = ""
-            if name == "bash":
-                target = _dump_target(str(args.get("command", "")))
-                if target and target not in outlines and target not in redirected:
-                    redirected.add(target)
-                    secs, note = await _outline_of(session, target, outlines)
-                    # One section is not a table of contents; it tells the
-                    # model nothing it could not get by reading the file.
-                    if len(secs) >= 2:
-                        st.add_note(f"step {steps}: dump of {target} answered with its outline")
-                        out = ("Before dumping the whole file, here is what is in it. "
-                               "Read the part you want with read_section rather than "
-                               "extracting it all and hunting with sed.\n\n"
-                               + outline_mod.render(target, secs, reqs,
-                                                    needs_mod.CONSTRAINT_WORDS)
-                               + "\n\n(Run the same command again if you really do "
-                                 "need the whole text.)")
-                        conv.add("user", f"[{name}] {state_mod.clip(out, terms=clip_terms)}")
-                        continue
-                r = await session.exec(str(args.get("command", "")), timeout_sec=300)
-                out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
-                       + state_mod.clip(r.get("output")))
-                # A model handed an empty string cannot tell "blank page" from
-                # "this PDF has no text layer". Say which it is.
-                note = _scan_note(str(args.get("command", "")), r.get("output") or "")
-                if note:
-                    out += "\n" + note
-            elif name == "outline":
-                pth = contract_mod.resolve(str(args.get("path", "")), workdir)
-                secs, note = await _outline_of(session, pth, outlines)
-                out = outline_mod.render(pth, secs, reqs, needs_mod.CONSTRAINT_WORDS)
-                if note:
-                    out += "\n" + note
-                st.note_file(pth, f"outlined, {len(secs)} sections")
-            elif name == "read_section":
-                pth = contract_mod.resolve(str(args.get("path", "")), workdir)
-                sec_id = str(args.get("section", "")).strip()
-                secs, note = await _outline_of(session, pth, outlines)
-                if not secs:
-                    out = note or f"{pth}: nothing readable"
-                else:
-                    pick = next((x for x in secs if x["id"] == sec_id), None)
-                    if pick is None:
-                        out = (f"no section {sec_id!r} in {pth}. Its sections are: "
-                               + ", ".join(f"[{x['id']}] {x['label'][:40]}"
-                                           for x in secs[:20]))
+            # Runs 17 and 18 both died here. The model emitted
+            #   read_file {"path": "d=docx.Document('specs/....docx"}
+            # - a fragment of its own python pasted into a path - and the
+            # malformed call reached the kit, which raised
+            #   TaskError: exec: the command is empty or not text
+            # straight out of solve(). The whole task ended at step 29 of 60.
+            #
+            # A model will always emit a malformed call eventually. Stage 2
+            # counts unrecovered crashes against the score, so a bad argument
+            # has to come back to the model as a tool error it can correct,
+            # never as an exception. Two layers: check the arguments we know
+            # the shape of, then catch whatever still gets through.
+            try:
+                bad = _bad_args(name, args)
+                if bad:
+                    out = f"REFUSED: {bad}"
+                    tool_errors += 1
+                    _dbg(f"step {steps}: rejected {name}({json.dumps(args)[:160]}) -> {bad}")
+                elif name == "bash":
+                    target = _dump_target(str(args.get("command", "")))
+                    if target and target not in outlines and target not in redirected:
+                        redirected.add(target)
+                        secs, note = await _outline_of(session, target, outlines)
+                        # One section is not a table of contents; it tells the
+                        # model nothing it could not get by reading the file.
+                        if len(secs) >= 2:
+                            st.add_note(f"step {steps}: dump of {target} answered with its outline")
+                            out = ("Before dumping the whole file, here is what is in it. "
+                                   "Read the part you want with read_section rather than "
+                                   "extracting it all and hunting with sed.\n\n"
+                                   + outline_mod.render(target, secs, reqs,
+                                                        needs_mod.CONSTRAINT_WORDS)
+                                   + "\n\n(Run the same command again if you really do "
+                                     "need the whole text.)")
+                            conv.add("user", f"[{name}] {state_mod.clip(out, terms=clip_terms)}")
+                            continue
+                    r = await session.exec(str(args.get("command", "")), timeout_sec=300)
+                    out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
+                           + state_mod.clip(r.get("output")))
+                    # A model handed an empty string cannot tell "blank page" from
+                    # "this PDF has no text layer". Say which it is.
+                    note = _scan_note(str(args.get("command", "")), r.get("output") or "")
+                    if note:
+                        out += "\n" + note
+                elif name == "outline":
+                    pth = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    secs, note = await _outline_of(session, pth, outlines)
+                    out = outline_mod.render(pth, secs, reqs, needs_mod.CONSTRAINT_WORDS)
+                    if note:
+                        out += "\n" + note
+                    st.note_file(pth, f"outlined, {len(secs)} sections")
+                elif name == "read_section":
+                    pth = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    sec_id = str(args.get("section", "")).strip()
+                    secs, note = await _outline_of(session, pth, outlines)
+                    if not secs:
+                        out = note or f"{pth}: nothing readable"
                     else:
-                        stop = _ledger_note(reads, pth, sec_id, steps)
-                        if stop:
-                            out = stop
+                        pick = next((x for x in secs if x["id"] == sec_id), None)
+                        if pick is None:
+                            out = (f"no section {sec_id!r} in {pth}. Its sections are: "
+                                   + ", ".join(f"[{x['id']}] {x['label'][:40]}"
+                                               for x in secs[:20]))
                         else:
-                            rec = reads.setdefault((pth, sec_id),
-                                                   {"n": 0, "first": steps})
-                            rec["n"] += 1
-                            body = pick["text"]
-                            if len(body) > SECTION_CLIP:
-                                body = body[:SECTION_CLIP] + "\n...[section truncated]..."
-                            out = f"[{sec_id}] {pick['loc']} - {pick['label']}\n\n{body}"
-                            st.note_file(pth, f"read {sec_id}: {pick['label'][:40]}")
-            elif name == "read_file":
-                pth_r = contract_mod.resolve(str(args.get("path", "")), workdir)
-                low_r = pth_r.lower()
-                # Run 13 called read_file on output/submission.zip fifteen
-                # times. A zip read as text is mojibake: it answers nothing and
-                # is charged for every time. Point at the tool that works.
-                if low_r.endswith(".zip"):
-                    out = (f"{pth_r} is a zip. Reading it as text returns binary "
-                           "noise. Use `unzip -l` for its members and "
-                           "`unzip -p <zip> <member>` for one member's contents.")
-                elif low_r.endswith((".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx")):
-                    out = (f"{pth_r} is not a text file. Call outline on it to see "
-                           "its pages, sheets or headings, then read_section for "
-                           "the part you want.")
-                elif low_r.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")):
-                    out = f"{pth_r} is an image. Use look_at_page to see it."
-                else:
-                    b = await _read(session, pth_r)
-                    out = ("not found" if b is None
-                           else state_mod.clip(b.decode("utf8", "replace")))
-                    st.note_file(pth_r, "read")
-            elif name == "write_file":
-                p = contract_mod.resolve(str(args.get("path", "")), workdir)
-                if p.lower().endswith(BINARY_EXT):
-                    out = (f"REFUSED: {p} is a binary document format. Writing text to it "
-                           "would corrupt it and the conformance gate would fail to open "
-                           "it. Build it with a script instead - python-docx for .docx, "
-                           "openpyxl for .xlsx, zipfile for .zip - and run that with bash.")
-                    st.add_note(f"refused a text write to {p}")
-                else:
-                    try:
-                        n = await session.write_file(p, str(args.get("content", "")))
-                        out = f"wrote {n} bytes to {p}"
-                    except Exception as e:
-                        out = f"write failed: {e}"
-            elif name == "write_document":
-                p = contract_mod.resolve(str(args.get("path", "")), workdir)
-                md = str(args.get("markdown", ""))
-                blob, why = document_mod.build(p, md)
-                if blob is None:
-                    out = f"REFUSED: {why}"
-                elif len(md.strip()) < 200:
-                    out = (f"REFUSED: {len(md.strip())} characters is not a deliverable. "
-                           "Write the complete document in one call - every section the "
-                           "brief asks for, with the numbers and the sources you recorded.")
-                else:
-                    try:
-                        parent = p.rsplit("/", 1)[0]
-                        if parent:
-                            await session.exec(f'mkdir -p {json.dumps(parent)}', timeout_sec=30)
-                        n = await session.write_file(p, blob)
-                        drafted.add(p)
-                        st.add_check(f"document written at {p}", f"{n} bytes")
-                        out = (f"wrote {n} bytes to {p} from {len(md)} characters of markdown. "
-                               "The placeholder is gone. Check it reads correctly, then "
-                               "improve it; call write_document again to replace it.")
-                    except Exception as e:
-                        out = f"write failed: {e}"
-            elif name == "http":
-                url = str(args.get("url", ""))
-                try:
-                    r = await session.http(
-                        url, method=str(args.get("method") or "GET").upper(),
-                        headers={"content-type": str(args.get("content_type")
-                                                     or "application/json")},
-                        body=str(args.get("body") or "").encode(),
-                        timeout_sec=60)
-                    raw = r.get("body") or b""
-                    text = (raw.decode("utf8", "replace")
-                            if isinstance(raw, (bytes, bytearray)) else str(raw))
-                    out = f"status={r.get('status')}{_cut(r)}\n" + state_mod.clip(text)
-                except Exception as e:
-                    out = (f"http failed: {e}. Only the app servers listed in your state "
-                           "are reachable.")
-            elif name == "look_at_page":
-                p = contract_mod.resolve(str(args.get("path", "")), workdir)
-                try:
-                    page = max(int(args.get("page") or 1), 1)
-                except (TypeError, ValueError):
-                    page = 1
-                spent = sum(looked.values())
-                if spent >= vision_mod.MAX_PAGES_PER_TASK:
-                    out = (f"REFUSED: the look budget for this task is spent "
-                           f"({spent}/{vision_mod.MAX_PAGES_PER_TASK} pages). Work from "
-                           "the text you have.")
-                elif looked.get(p, 0) >= vision_mod.MAX_PAGES_PER_FILE:
-                    out = (f"REFUSED: already looked at {looked[p]} pages of {p}. "
-                           "Looking at more of the same document is rarely worth it.")
-                else:
-                    cmd, png = vision_mod.render_command(p, page, "/tmp/ple-render")
-                    if cmd is None:
-                        out = (f"REFUSED: {p} is not a page-based document, so there is "
-                               "nothing to render. Read it as text.")
+                            stop = _ledger_note(reads, pth, sec_id, steps)
+                            if stop:
+                                out = stop
+                            else:
+                                rec = reads.setdefault((pth, sec_id),
+                                                       {"n": 0, "first": steps})
+                                rec["n"] += 1
+                                body = pick["text"]
+                                if len(body) > SECTION_CLIP:
+                                    body = body[:SECTION_CLIP] + "\n...[section truncated]..."
+                                out = f"[{sec_id}] {pick['loc']} - {pick['label']}\n\n{body}"
+                                st.note_file(pth, f"read {sec_id}: {pick['label'][:40]}")
+                elif name == "read_file":
+                    pth_r = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    low_r = pth_r.lower()
+                    # Run 13 called read_file on output/submission.zip fifteen
+                    # times. A zip read as text is mojibake: it answers nothing and
+                    # is charged for every time. Point at the tool that works.
+                    if low_r.endswith(".zip"):
+                        out = (f"{pth_r} is a zip. Reading it as text returns binary "
+                               "noise. Use `unzip -l` for its members and "
+                               "`unzip -p <zip> <member>` for one member's contents.")
+                    elif low_r.endswith((".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx")):
+                        out = (f"{pth_r} is not a text file. Call outline on it to see "
+                               "its pages, sheets or headings, then read_section for "
+                               "the part you want.")
+                    elif low_r.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")):
+                        out = f"{pth_r} is an image. Use look_at_page to see it."
                     else:
-                        rr = await session.exec(cmd, timeout_sec=180)
-                        blob = None
-                        if rr.get("exit_code") == 0:
-                            try:
-                                blob = await session.read_file(png)
-                            except Exception:
-                                blob = None
-                        part, why = vision_mod.to_block(blob, png)
-                        if part is None:
-                            out = (f"could not render {p} page {page}: "
-                                   f"{why or state_mod.clip(rr.get('output'))[:300]}")
+                        b = await _read(session, pth_r)
+                        out = ("not found" if b is None
+                               else state_mod.clip(b.decode("utf8", "replace")))
+                        st.note_file(pth_r, "read")
+                elif name == "write_file":
+                    p = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    if p.lower().endswith(BINARY_EXT):
+                        out = (f"REFUSED: {p} is a binary document format. Writing text to it "
+                               "would corrupt it and the conformance gate would fail to open "
+                               "it. Build it with a script instead - python-docx for .docx, "
+                               "openpyxl for .xlsx, zipfile for .zip - and run that with bash.")
+                        st.add_note(f"refused a text write to {p}")
+                    else:
+                        try:
+                            n = await session.write_file(p, str(args.get("content", "")))
+                            out = f"wrote {n} bytes to {p}"
+                        except Exception as e:
+                            out = f"write failed: {e}"
+                elif name == "write_document":
+                    p = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    md = str(args.get("markdown", ""))
+                    blob, why = document_mod.build(p, md)
+                    if blob is None:
+                        out = f"REFUSED: {why}"
+                    elif len(md.strip()) < 200:
+                        out = (f"REFUSED: {len(md.strip())} characters is not a deliverable. "
+                               "Write the complete document in one call - every section the "
+                               "brief asks for, with the numbers and the sources you recorded.")
+                    else:
+                        try:
+                            parent = p.rsplit("/", 1)[0]
+                            if parent:
+                                await session.exec(f'mkdir -p {json.dumps(parent)}', timeout_sec=30)
+                            n = await session.write_file(p, blob)
+                            drafted.add(p)
+                            st.add_check(f"document written at {p}", f"{n} bytes")
+                            out = (f"wrote {n} bytes to {p} from {len(md)} characters of markdown. "
+                                   "The placeholder is gone. Check it reads correctly, then "
+                                   "improve it; call write_document again to replace it.")
+                        except Exception as e:
+                            out = f"write failed: {e}"
+                elif name == "http":
+                    url = str(args.get("url", ""))
+                    try:
+                        r = await session.http(
+                            url, method=str(args.get("method") or "GET").upper(),
+                            headers={"content-type": str(args.get("content_type")
+                                                         or "application/json")},
+                            body=str(args.get("body") or "").encode(),
+                            timeout_sec=60)
+                        raw = r.get("body") or b""
+                        text = (raw.decode("utf8", "replace")
+                                if isinstance(raw, (bytes, bytearray)) else str(raw))
+                        out = f"status={r.get('status')}{_cut(r)}\n" + state_mod.clip(text)
+                    except Exception as e:
+                        out = (f"http failed: {e}. Only the app servers listed in your state "
+                               "are reachable.")
+                elif name == "look_at_page":
+                    p = contract_mod.resolve(str(args.get("path", "")), workdir)
+                    try:
+                        page = max(int(args.get("page") or 1), 1)
+                    except (TypeError, ValueError):
+                        page = 1
+                    spent = sum(looked.values())
+                    if spent >= vision_mod.MAX_PAGES_PER_TASK:
+                        out = (f"REFUSED: the look budget for this task is spent "
+                               f"({spent}/{vision_mod.MAX_PAGES_PER_TASK} pages). Work from "
+                               "the text you have.")
+                    elif looked.get(p, 0) >= vision_mod.MAX_PAGES_PER_FILE:
+                        out = (f"REFUSED: already looked at {looked[p]} pages of {p}. "
+                               "Looking at more of the same document is rarely worth it.")
+                    else:
+                        cmd, png = vision_mod.render_command(p, page, "/tmp/ple-render")
+                        if cmd is None:
+                            out = (f"REFUSED: {p} is not a page-based document, so there is "
+                                   "nothing to render. Read it as text.")
                         else:
-                            looked[p] = looked.get(p, 0) + 1
-                            st.add_check(f"looked at {os.path.basename(p)} p{page}", "rendered")
-                            conv.add("user", [
-                                {"type": "text",
-                                 "text": f"[look_at_page] {p}, page {page}. Describe what it "
-                                         "shows and record anything you need with `record`; "
-                                         "this image is not kept in later turns."},
-                                part])
-                            out = (f"rendered page {page} of {p} "
-                                   f"({sum(looked.values())}/{vision_mod.MAX_PAGES_PER_TASK} "
-                                   "looks used); the image is in the message above")
-            elif name == "record":
-                out = _record(st, args)
-            elif name == "done":
-                verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
-                said = gate_mod.unfinished_language(str(args.get("summary") or ""))
-                # Three states, not two: nothing written at all (the gate's
-                # placeholder check), something written with a requirement
-                # never touched (here), and done. Run 12 stopped at step 35 of
-                # 80 with the brief's central question unanswered.
-                missing, junk = [], []
-                try:
-                    delivered = await _delivered_text(session, con, workdir)
-                    missing = needs_mod.unaddressed(reqs, delivered)
-                except Exception as e:
-                    _dbg(f"completeness check skipped: {e}")
-                # A data file carrying TBD, NaN or XXX has not been filled in.
-                # Several graders zero the whole package for one such cell.
-                try:
-                    for path in (con.get("deliverables") or []):
-                        blob = await _read(session, contract_mod.resolve(path, workdir))
-                        if blob:
-                            junk += gate_mod.placeholder_cells(blob, path.rsplit("/", 1)[-1])
-                except Exception as e:
-                    _dbg(f"placeholder scan skipped: {e}")
-                left_now = session.time_left()
-                spare = (steps < MAX_STEPS - 5
-                         and (left_now is None or left_now > RESERVE_SEC * 2))
-                if verdict == gate_mod.FAIL and gate_refused < MAX_GATE_REFUSALS and spare:
-                    gate_refused += 1
-                    out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
-                           + gate_mod.report(verdict, findings)
-                           + f"\n\nThis is refusal {gate_refused} of {MAX_GATE_REFUSALS}. "
-                             "Fix what it names and call done again. After that the run ends "
-                             "with whatever is on disk, so if the gate is objecting to "
-                             "something you cannot fix, write the deliverable as completely "
-                             "as the records allow and say in your summary what is wrong.")
-                    st.add_check("done refused by gate", verdict)
-                elif (len(said) >= 2 or missing or junk) and spare and pushed_back < MAX_PUSHBACK:
-                    # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
-                    # on a memo whose own closing section said the spillway
-                    # sizing the brief asked for had not been done. The gate
-                    # passed because the file opened. Budget that is left over
-                    # is budget to finish the work with.
-                    pushed_back += 1
-                    st.add_note(f"done refused at step {steps}: "
-                                + (f"self-reported unfinished ({', '.join(said)}); " if said else "")
-                                + (f"untouched {[r['id'] for r in missing]}" if missing else ""))
-                    why = []
-                    if len(said) >= 2:
-                        why.append("your own summary says the work is not finished - it says "
-                                   + "; ".join('"%s"' % x for x in said))
-                    for r in missing:
-                        why.append(f"the deliverable says nothing about {r['id']} "
-                                   f"({r['text'][:90]})")
-                    for member, lineno, value in junk[:6]:
-                        why.append(f"{member} line {lineno} reads {value!r}, which is a "
-                                   "placeholder, not an answer - work the number out or "
-                                   "leave the cell blank if it does not apply")
-                    out = ("REFUSED: " + "; and ".join(why)
-                           + f". You have {MAX_STEPS - steps} steps left. Take each question the "
-                             "brief asks, in turn, and write the answer into the deliverable with "
-                             "the calculation and the record it came from. Then call done again. "
-                             "If something genuinely cannot be determined from the records "
-                             "available, say which record is missing and why, and call done "
-                             "again - that is an answer, and padding is not.")
+                            rr = await session.exec(cmd, timeout_sec=180)
+                            blob = None
+                            if rr.get("exit_code") == 0:
+                                try:
+                                    blob = await session.read_file(png)
+                                except Exception:
+                                    blob = None
+                            part, why = vision_mod.to_block(blob, png)
+                            if part is None:
+                                out = (f"could not render {p} page {page}: "
+                                       f"{why or state_mod.clip(rr.get('output'))[:300]}")
+                            else:
+                                looked[p] = looked.get(p, 0) + 1
+                                st.add_check(f"looked at {os.path.basename(p)} p{page}", "rendered")
+                                conv.add("user", [
+                                    {"type": "text",
+                                     "text": f"[look_at_page] {p}, page {page}. Describe what it "
+                                             "shows and record anything you need with `record`; "
+                                             "this image is not kept in later turns."},
+                                    part])
+                                out = (f"rendered page {page} of {p} "
+                                       f"({sum(looked.values())}/{vision_mod.MAX_PAGES_PER_TASK} "
+                                       "looks used); the image is in the message above")
+                elif name == "record":
+                    out = _record(st, args)
+                elif name == "done":
+                    verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
+                    said = gate_mod.unfinished_language(str(args.get("summary") or ""))
+                    # Three states, not two: nothing written at all (the gate's
+                    # placeholder check), something written with a requirement
+                    # never touched (here), and done. Run 12 stopped at step 35 of
+                    # 80 with the brief's central question unanswered.
+                    missing, junk = [], []
+                    try:
+                        delivered = await _delivered_text(session, con, workdir)
+                        missing = needs_mod.unaddressed(reqs, delivered)
+                    except Exception as e:
+                        _dbg(f"completeness check skipped: {e}")
+                    # A data file carrying TBD, NaN or XXX has not been filled in.
+                    # Several graders zero the whole package for one such cell.
+                    try:
+                        for path in (con.get("deliverables") or []):
+                            blob = await _read(session, contract_mod.resolve(path, workdir))
+                            if blob:
+                                junk += gate_mod.placeholder_cells(blob, path.rsplit("/", 1)[-1])
+                    except Exception as e:
+                        _dbg(f"placeholder scan skipped: {e}")
+                    left_now = session.time_left()
+                    spare = (steps < MAX_STEPS - 5
+                             and (left_now is None or left_now > RESERVE_SEC * 2))
+                    if verdict == gate_mod.FAIL and gate_refused < MAX_GATE_REFUSALS and spare:
+                        gate_refused += 1
+                        out = ("REFUSED: the conformance gate fails, so the work is not done.\n"
+                               + gate_mod.report(verdict, findings)
+                               + f"\n\nThis is refusal {gate_refused} of {MAX_GATE_REFUSALS}. "
+                                 "Fix what it names and call done again. After that the run ends "
+                                 "with whatever is on disk, so if the gate is objecting to "
+                                 "something you cannot fix, write the deliverable as completely "
+                                 "as the records allow and say in your summary what is wrong.")
+                        st.add_check("done refused by gate", verdict)
+                    elif (len(said) >= 2 or missing or junk) and spare and pushed_back < MAX_PUSHBACK:
+                        # Run 11 stopped at step 41 of 80 with ~50 minutes unspent,
+                        # on a memo whose own closing section said the spillway
+                        # sizing the brief asked for had not been done. The gate
+                        # passed because the file opened. Budget that is left over
+                        # is budget to finish the work with.
+                        pushed_back += 1
+                        st.add_note(f"done refused at step {steps}: "
+                                    + (f"self-reported unfinished ({', '.join(said)}); " if said else "")
+                                    + (f"untouched {[r['id'] for r in missing]}" if missing else ""))
+                        why = []
+                        if len(said) >= 2:
+                            why.append("your own summary says the work is not finished - it says "
+                                       + "; ".join('"%s"' % x for x in said))
+                        for r in missing:
+                            why.append(f"the deliverable says nothing about {r['id']} "
+                                       f"({r['text'][:90]})")
+                        for member, lineno, value in junk[:6]:
+                            why.append(f"{member} line {lineno} reads {value!r}, which is a "
+                                       "placeholder, not an answer - work the number out or "
+                                       "leave the cell blank if it does not apply")
+                        out = ("REFUSED: " + "; and ".join(why)
+                               + f". You have {MAX_STEPS - steps} steps left. Take each question the "
+                                 "brief asks, in turn, and write the answer into the deliverable with "
+                                 "the calculation and the record it came from. Then call done again. "
+                                 "If something genuinely cannot be determined from the records "
+                                 "available, say which record is missing and why, and call done "
+                                 "again - that is an answer, and padding is not.")
+                    else:
+                        last_text = str(args.get("summary") or last_text)
+                        finished = True
+                        exit_reason = "done"
+                        out = "accepted"
                 else:
-                    last_text = str(args.get("summary") or last_text)
+                    out = f"unknown tool {name}"
+            except Exception as e:
+                # The second layer. Anything the argument check did not
+                # anticipate - a kit TaskError, a decode failure, a tool that
+                # raises on a shape we have not seen - becomes a message the
+                # model can act on. The run continues; a crash scores zero.
+                tool_errors += 1
+                out = (f"ERROR running {name}: {type(e).__name__}: {str(e)[:300]}. "
+                       "The call did not run. Check the arguments and try again, "
+                       "or use a different tool.")
+                st.add_note(f"tool error at step {steps}: {name}: {str(e)[:120]}")
+                _dbg(f"step {steps}: EXCEPTION in {name} -> {e!r}")
+                if tool_errors >= MAX_TOOL_ERRORS:
+                    st.add_note(f"{tool_errors} tool errors, stopping")
+                    exit_reason = "tool_errors"
                     finished = True
-                    exit_reason = "done"
-                    out = "accepted"
-            else:
-                out = f"unknown tool {name}"
             _dbg(f"step {steps}: tool {name}({json.dumps(args)[:200]}) -> {str(out)[:300]!r}")
             # Never pay twice for the same bytes. Run 11 re-extracted the same
             # PDFs at shifting line ranges for roughly 24 of its 41 steps; the
@@ -940,7 +977,8 @@ async def solve(session) -> str:
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
                  exit_reason=exit_reason, documents_written=sorted(drafted),
                  requirements=len(reqs), requirements_from=reqs_how,
-                 pushed_back=pushed_back, gate_refused=gate_refused, endgame=endgame)
+                 pushed_back=pushed_back, gate_refused=gate_refused, endgame=endgame,
+                 tool_errors=tool_errors)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))
@@ -1017,6 +1055,40 @@ def _ledger_text(reqs, st, drafted, con, steps, max_steps, urgent=""):
     if urgent:
         out += ["", urgent]
     return "\n".join(out)
+
+
+def _bad_args(name, args):
+    """Why this tool call cannot be run, or '' if it is well formed."""
+    if not isinstance(args, dict):
+        return f"the arguments to {name} are not an object"
+
+    def text(key):
+        v = args.get(key)
+        return v if isinstance(v, str) else None
+
+    if name == "bash":
+        cmd = text("command")
+        if not cmd or not cmd.strip():
+            return ("the `command` argument is empty or not text. Send the shell "
+                    "command as a string.")
+    if name in ("read_file", "write_file", "write_document", "outline",
+                "read_section", "look_at_page"):
+        pth = text("path")
+        if not pth or not pth.strip():
+            return f"the `path` argument to {name} is empty or not text."
+        if "\n" in pth or len(pth) > 400:
+            return (f"the `path` argument to {name} is not a file path - it looks "
+                    "like code or prose that ended up in the wrong field. Send "
+                    "only the path.")
+        # A path carrying python or shell syntax is a mis-serialised call, not
+        # a file: running it would at best fail confusingly a step later.
+        if any(t in pth for t in ("docx.Document(", "open(", "=", "<<", "&&", "|")):
+            return (f"the `path` argument to {name} contains code ({pth[:60]!r}). "
+                    "If you meant to run that, call bash with a `command`; if you "
+                    "meant to read a file, send its path alone.")
+    if name == "write_document" and not isinstance(args.get("markdown"), str):
+        return "the `markdown` argument is missing or not text."
+    return ""
 
 
 def _record(st, args):
