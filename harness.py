@@ -47,6 +47,19 @@ GATE_EVERY = int(os.environ.get("PLE_GATE_EVERY", "15"))
 MAX_IDLE = int(os.environ.get("PLE_MAX_IDLE", "3"))   # replies with no tool call
 IDLE_ROUNDS = int(os.environ.get("PLE_IDLE_ROUNDS", "4"))  # how hard to push past that
 DRAFT_BY_STEP = int(os.environ.get("PLE_DRAFT_BY_STEP", "12"))
+# Steps reserved at the end for writing rather than reading. See the endgame
+# block in solve(). A flat 10 ate most of the budget on short runs - at
+# MAX_STEPS=12 it fired at step 2 - so it scales, with a floor of 3.
+_ENDGAME_ENV = os.environ.get("PLE_ENDGAME_STEPS")
+
+
+def _endgame_steps(max_steps):
+    if _ENDGAME_ENV:
+        return max(1, min(int(_ENDGAME_ENV), max_steps - 1))
+    return max(3, min(10, max_steps // 8))
+
+
+ENDGAME_STEPS = _endgame_steps(MAX_STEPS)
 PUSH_EVERY = int(os.environ.get("PLE_PUSH_EVERY", "5"))  # re-insist this often
 # How many times `done` may be refused for self-reported incomplete work.
 # Capped so a model that always hedges cannot be held in the loop forever.
@@ -118,6 +131,20 @@ How this harness works, and what it expects of you:
   cost to a first version that is wrong. A document that exists and is partly
   wrong scores; a perfect document you never wrote scores zero. Reading more is
   not progress while the deliverable is still empty.
+- HOW LONG: these deliverables are long. A graded answer to a memo task runs to
+  several thousand words - letterhead and addressee block, a bottom line, one
+  numbered section per question the brief asks, every number carried to the
+  precision you computed it at, the record and revision each number came from,
+  and attachments holding the arithmetic, the draft sheet or specification
+  language, and the list of records consulted. A short, tidy memo that states a
+  conclusion without the sections, the numbers and the sources is scored as
+  though it were empty - that is the single most common way to score near zero
+  here. Length alone earns nothing; the sections, numbers and citations do, and
+  they take that much room.
+- Answer every question the brief asks, explicitly and separately. If a question
+  cannot be answered from the records available, write that, name the record that
+  is missing, and say what it would settle. A stated gap earns credit. A question
+  passed over in silence earns nothing.
 - `look_at_page` renders one page of a PDF or Office file and shows it to you.
   Use it when a text extraction came back empty - that means the file is a scan
   or a pure drawing, not that the page is blank - and when you need the geometry
@@ -493,6 +520,10 @@ async def solve(session) -> str:
     fixed = f"# TASK BRIEF (verbatim, present on every call)\n\n{brief}"
     if reqs:
         fixed += "\n\n" + needs_mod.render(reqs)
+    # The contract is static for the whole run, so it rides in the cached block
+    # rather than in the state. In transcript mode the state block is never
+    # sent, and without this the model would never learn which file to write.
+    fixed += "\n\n" + st.contract_text()
     conv.fixed = fixed
     clip_terms = {}
     for r in (reqs or []):
@@ -507,6 +538,8 @@ async def solve(session) -> str:
     looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
     pushed_back = 0
+    endgame = False
+    urgent = ""      # pushed to the very end of the next prompt, once
     # The gate-FAIL refusal used to be unbounded: a deliverable the gate cannot
     # accept (a path it does not recognise, a placeholder marker that survives a
     # rewrite) made every later `done` bounce, so the run burned every remaining
@@ -530,6 +563,8 @@ async def solve(session) -> str:
             exit_reason = "time"
             break
         steps += 1
+        conv.ledger(_ledger_text(reqs, st, drafted, con, steps, MAX_STEPS, urgent))
+        urgent = ""
         try:
             msgs = conv.messages()
             _dbg(f"step {steps}: sending {len(msgs)} messages, "
@@ -866,11 +901,31 @@ async def solve(session) -> str:
         if finished:
             break
 
+        # The endgame. Run 16 hit the step cap with 1,396 bytes on disk while
+        # the reference answer for that task is 40,000 characters, because it
+        # spent all 80 steps reading and left the writing until a "later" that
+        # never came. With a handful of steps left, reading stops.
+        if steps >= MAX_STEPS - ENDGAME_STEPS and not endgame:
+            endgame = True
+            st.add_note(f"endgame entered at step {steps}")
+            target = (con.get("deliverables") or ["the deliverable"])[0]
+            urgent = (
+                     f"STOP READING. {MAX_STEPS - steps} steps left, and the run ends "
+                     f"when they are gone - whatever is on disk at that moment is what "
+                     f"gets graded.\n\nSpend every remaining step writing {target}. Use "
+                     "write_document and put in everything you have: every number you "
+                     "recorded with the record it came from, every requirement in the "
+                     "ledger above, and for anything you could not determine, say which "
+                     "record was missing and why. An explicit 'not determined, because X "
+                     "is not in the record' earns credit; silence earns none.")
+            conv.add("user", urgent)
+
         # The draft deadline. Reading is not progress if nothing is ever written.
         if not drafted and steps >= draft_by and (steps - draft_by) % PUSH_EVERY == 0:
             verdict, findings = await _gate(session, con, created, final=False, workdir=workdir)
             if verdict == gate_mod.FAIL or _pending(findings):
-                conv.add("user", _push(con, findings, drafted))
+                urgent = _push(con, findings, drafted)
+                conv.add("user", urgent)
                 if not nagged:
                     st.add_note(f"draft deadline passed at step {steps} with nothing written")
                     nagged = True
@@ -885,7 +940,7 @@ async def solve(session) -> str:
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
                  exit_reason=exit_reason, documents_written=sorted(drafted),
                  requirements=len(reqs), requirements_from=reqs_how,
-                 pushed_back=pushed_back, gate_refused=gate_refused)
+                 pushed_back=pushed_back, gate_refused=gate_refused, endgame=endgame)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))
@@ -901,6 +956,67 @@ async def solve(session) -> str:
         lines += [f"- {i}: {c}" + (f" (slack {s})" if s else "") for i, c, s in st.decisions[:40]]
     lines += ["", f"harness: {json.dumps(stats)}"]
     return "\n".join(lines)
+
+
+def _ledger_text(reqs, st, drafted, con, steps, max_steps, urgent=""):
+    """The live requirements table, rebuilt every step and sent last.
+
+    Run 16 wrote seven requirements at step 1 and then never looked at them:
+    `unaddressed` only runs inside `done`, and that run hit the step cap
+    without ever calling `done`, so every completeness check we own was dead
+    code. A table the model can see on every call is the working memory the
+    8,000-token state cap took away - and because it rides at the END of the
+    messages it costs one cache miss on the tail instead of invalidating the
+    whole prefix.
+    """
+    if not reqs and state_mod.MODE != "transcript":
+        return ""
+    recorded = []
+    for q, v, u, src in st.facts:
+        recorded.append((f"{q} {v} {u}".lower(), f"{q} = {v} {u}".strip(), src))
+    for n, lim, u, h, src in st.constraints:
+        recorded.append((f"{n} {lim} {u}".lower(), f"{n} {lim} {u} ({h})".strip(), src))
+
+    rows, open_n = [], 0
+    for r in reqs:
+        terms = [t for t in (r.get("terms") or {}) if len(t) > 3]
+        hit = None
+        for blob, shown, src in recorded:
+            if sum(1 for t in terms if t in blob) >= max(1, min(2, len(terms))):
+                hit = (shown, src)
+                break
+        if hit:
+            rows.append(f"  [x] {r['id']}: {r['text'][:70]}\n        -> {hit[0]}  [{hit[1][:50]}]")
+        else:
+            open_n += 1
+            where = r.get("where") or ""
+            rows.append(f"  [ ] {r['id']}: {r['text'][:70]}"
+                        + (f"\n        look in: {where[:60]}" if where else ""))
+
+    target = (con.get("deliverables") or ["the deliverable"])[0]
+    out = ["## REQUIREMENTS LEDGER (rebuilt every step - this is your memory)",
+           "", *rows, "",
+           f"{len(reqs) - open_n} of {len(reqs)} answered, {open_n} open."]
+    left = max_steps - steps
+    if open_n:
+        out.append("For each open line: find the number, `record` it with its source, "
+                   f"then write that section into {target} with write_document.")
+    if not drafted:
+        out.append(f"NOTHING IS WRITTEN YET. Write {target} now, with a heading for "
+                   "every line above, even if the sections are still empty.")
+    out.append(f"{left} of {max_steps} steps left. Every finding goes into the "
+               "document as you get it - a run that stops with findings only in "
+               "this table scores what an empty document scores.")
+    tables = st.render_tables(cap=state_mod.TAIL_CAP)
+    if tables.strip():
+        out += ["", tables]
+    # Anything urgent goes LAST, after the tables. The tail is the end of the
+    # prompt and the end of the prompt is what a model weights hardest; with
+    # the ledger after it, a "stop reading and write" lands a thousand
+    # characters from the edge and reads like background.
+    if urgent:
+        out += ["", urgent]
+    return "\n".join(out)
 
 
 def _record(st, args):

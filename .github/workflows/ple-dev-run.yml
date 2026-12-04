@@ -49,6 +49,15 @@ on:
         description: 'Agent time cap per task, minutes. Keep below 300 - the job itself dies at 360. 60 is plenty for a plumbing test; raise it for real runs.'
         required: true
         default: '60'
+      state_mode:
+        description: >-
+          transcript keeps the whole conversation and caches it (run 16 showed
+          bounded mode caching only 26% of 1.16M tokens, because dropping a turn
+          invalidates the prefix). bounded is the old fixed-size state. This is
+          the A/B.
+        type: choice
+        default: transcript
+        options: [transcript, bounded]
 
 permissions:
   contents: read
@@ -155,16 +164,17 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" <<'PY'
           import io, re, sys
-          steps, minutes = sys.argv[1], sys.argv[2]
+          steps, minutes, mode = sys.argv[1], sys.argv[2], sys.argv[3]
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
           cmd = m.group(1).strip()
           cmd = re.sub(r"^env(?:\s+\S+=\S+)+\s+", "", cmd)
           s = s[:m.start(1)] + (
-              f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} {cmd}"
+              f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
+              f"PLE_STATE_MODE={mode} {cmd}"
           ) + s[m.end(1):]
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY

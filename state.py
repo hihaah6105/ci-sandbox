@@ -21,6 +21,8 @@ MODE = os.environ.get("PLE_STATE_MODE", "bounded").strip().lower()
 STATE_TOKEN_CAP = int(os.environ.get("PLE_STATE_CAP", "8000"))
 RECENT_TURNS = int(os.environ.get("PLE_RECENT_TURNS", "6"))
 OBS_CLIP = int(os.environ.get("PLE_OBS_CLIP", "4000"))     # chars kept per observation
+CACHE_GRID = int(os.environ.get("PLE_CACHE_GRID", "20"))   # turns between fixed cache marks
+TAIL_CAP = int(os.environ.get("PLE_TAIL_CAP", "2500"))     # state digest sent at the tail
 
 
 def est_tokens(text):
@@ -132,20 +134,40 @@ class State:
         self.notes.append(str(text)[:300])
         del self.notes[:-8]
 
-    def render(self, cap=None):
-        """Compact text form of the state, trimmed to the token cap."""
-        cap = STATE_TOKEN_CAP if cap is None else cap
+    def contract_text(self):
+        """Just the contract: static for the whole run, so it can be cached.
+
+        In transcript mode the state block is never sent as a turn, and this
+        was the only place the deliverable paths appeared - so the model would
+        never have been told what file to write. It now rides in the cached
+        system block instead, where it belongs: it never changes.
+        """
         c = self.contract
         parts = ["## Deliverable contract (fixed - do not change)"]
-        for p in (c.get("deliverables") or []):
-            parts.append(f"- MUST EXIST: {p}")
+        for p_ in (c.get("deliverables") or []):
+            parts.append(f"- MUST EXIST: {p_}")
         for m in (c.get("zip_members") or []):
             parts.append(f"- archive member: {m['name']}")
         for sheet, cols in (c.get("sheets") or {}).items():
             parts.append(f"- sheet {sheet}: {', '.join(cols)}")
         for layer in (c.get("cad_layers") or []):
             parts.append(f"- CAD layer: {layer}")
+        return "\n".join(parts)
 
+    def render_tables(self, cap=None):
+        """The moving tables only, no contract. The tail of a transcript call.
+
+        Kept much smaller than the bounded state block, because in transcript
+        mode every one of these rows is already in the conversation as the
+        tool result that produced it. This is a digest, not the record.
+        """
+        return self.render(cap=cap, contract=False)
+
+    def render(self, cap=None, contract=True):
+        """Compact text form of the state, trimmed to the token cap."""
+        cap = STATE_TOKEN_CAP if cap is None else cap
+        c = self.contract
+        parts = [self.contract_text()] if contract else []
         def table(title, rows, fmt):
             if not rows:
                 return
@@ -237,6 +259,19 @@ class Conversation:
         if MODE != "transcript" and len(self.turns) > self.MAX_TURNS_KEPT:
             del self.turns[: len(self.turns) - self.MAX_TURNS_KEPT]
 
+    def ledger(self, text):
+        """The live requirements table, re-sent at the end of every call.
+
+        It rides at the END of the message list, never the start. Anything
+        placed before the turns would change on every call and break the cache
+        prefix for everything after it - which is exactly the mistake the
+        bounded mode made with its state block. At the end it costs one cache
+        miss on the tail and keeps the whole history cached.
+        """
+        self._ledger = text or ""
+
+    _ledger = ""
+
     def messages(self):
         if MODE == "transcript":
             body = list(self.turns)
@@ -268,6 +303,38 @@ class Conversation:
                 content = _drop_images(content) if _already_sent(content) else _mark_sent(content)
             msgs.append({"role": "user" if role not in ("assistant",) else "assistant",
                          "content": content})
+        if self._ledger:
+            msgs.append({"role": "user", "content": self._ledger})
+
+        # Rolling cache breakpoints. The cache matches an exact prefix, so in
+        # transcript mode - where the history only ever grows - marking the end
+        # of this call's history means the next call reads all of it back at a
+        # twentieth of input price and pays the write only on the new turn.
+        #
+        # This is why bounded mode cached 26% of 1.16M tokens on run 16: every
+        # dropped turn changed the prefix and invalidated everything after the
+        # system block. Append-only is not just better for the model, it is
+        # cheaper per token.
+        #
+        # Two rolling marks, not one: the default TTL is five minutes and a
+        # slow step can expire the newest mark, so an older one further back
+        # still saves most of the prefix. With the system mark that is three,
+        # inside the limit of four.
+        if MODE == "transcript":
+            spots = [i for i, m in enumerate(msgs) if m["role"] != "system"]
+            marks = set()
+            if len(spots) >= 2:
+                marks.add(spots[-2])
+            # The older mark sits on a fixed grid rather than at the midpoint.
+            # A midpoint moves one turn per step, and a mark in a new place is
+            # a new cache entry to write; on the grid it stays put for twenty
+            # steps, so it is written once and read nineteen times.
+            anchor = ((len(spots) - 2) // CACHE_GRID) * CACHE_GRID
+            if anchor >= CACHE_GRID:
+                marks.add(spots[anchor])
+            for i in marks:
+                msgs[i] = dict(msgs[i], cache=True)
+
         n = est_tokens(json.dumps(_redact(msgs)))
         self.peak_tokens = max(self.peak_tokens, n)
         self.total_prompt_estimate += n
@@ -275,5 +342,6 @@ class Conversation:
 
     def stats(self):
         return {"mode": MODE, "turns": len(self.turns), "peak_prompt_tokens": self.peak_tokens,
+                "ledger_chars": len(self._ledger),
                 "cumulative_prompt_tokens_estimate": self.total_prompt_estimate,
                 "state_cap": STATE_TOKEN_CAP}

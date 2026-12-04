@@ -83,13 +83,34 @@ def _merge_anthropic(messages):
                 conv[-1]["content"] = prev + "\n\n" + cur
             else:
                 conv[-1]["content"] = _as_parts(prev) + _as_parts(cur)
+            # A merged turn is cached if either half asked to be: the mark has
+            # to land on the last block of whatever ends up being sent.
+            conv[-1]["cache"] = bool(conv[-1].get("cache") or m.get("cache"))
         else:
-            conv.append({"role": role, "content": m["content"]})
+            conv.append({"role": role, "content": m["content"],
+                         "cache": bool(m.get("cache"))})
     # The first turn must be the user's. Our construction always starts with
     # one, but a run must never die at step 1 over message shape again.
     if conv and conv[0]["role"] != "user":
         conv.insert(0, {"role": "user", "content": "Continue the task."})
-    return conv
+    # Turn the flag into the wire form: cache_control goes on the LAST content
+    # block of the marked message, and the cached prefix is everything up to
+    # and including it. A string has to become a block list to carry it.
+    out = []
+    for m in conv:
+        if not m.pop("cache", False):
+            m.pop("cache", None)
+            out.append(m)
+            continue
+        parts = _as_parts(m["content"])
+        if not parts:
+            out.append({"role": m["role"], "content": m["content"]})
+            continue
+        parts = list(parts)
+        parts[-1] = dict(parts[-1])
+        parts[-1]["cache_control"] = {"type": "ephemeral"}
+        out.append({"role": m["role"], "content": parts})
+    return out
 
 
 def _openai_messages(messages):
