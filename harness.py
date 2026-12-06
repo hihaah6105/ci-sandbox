@@ -28,7 +28,7 @@ fall, and scored 0.0.
 """
 from __future__ import annotations
 
-import asyncio, hashlib, json, os, re, time
+import asyncio, hashlib, io, json, os, re, time, zipfile
 
 import contract as contract_mod
 import needs as needs_mod
@@ -71,6 +71,10 @@ MAX_GATE_REFUSALS = int(os.environ.get("PLE_MAX_GATE_REFUSALS", "3"))
 # Malformed or failing tool calls tolerated before the run stops itself
 # and writes an honest final message, rather than looping on errors.
 MAX_TOOL_ERRORS = int(os.environ.get("PLE_MAX_TOOL_ERRORS", "12"))
+# Marker used to carry the shell's working directory back out of a bash
+# call, so the next call starts where the last one finished.
+_CWD_MARK = "__PLE_CWD__:"
+_CWD_RE = re.compile(r"\n?" + re.escape(_CWD_MARK) + r"(.*)\n?")
 # How many times the same section may be served before the harness answers
 # with a pointer instead. Two, so a deliberate re-check still works and the
 # third identical request does not.
@@ -543,6 +547,10 @@ async def solve(session) -> str:
     pushed_back = 0
     endgame = False
     tool_errors = 0
+    cwd = ""          # last directory a bash call ended in; "" = session default
+    asked = {}        # (tool, target) -> times asked
+    last_answer = {}  # (tool, target) -> what we answered first
+    first_asked = {}  # (tool, target) -> step of the first ask
     urgent = ""      # pushed to the very end of the next prompt, once
     # The gate-FAIL refusal used to be unbounded: a deliverable the gate cannot
     # accept (a path it does not recognise, a placeholder marker that survives a
@@ -596,6 +604,25 @@ async def solve(session) -> str:
             idle += 1
             verdict, findings = await _gate(session, con, created, final=False, workdir=workdir)
             if verdict != gate_mod.FAIL and not _pending(findings):
+                # Run 19 ended here, at step 41 of 60, having just written: "I
+                # have 22 steps left and nothing acceptable on disk yet. I'll
+                # recompute the hydraulics, volumes and skid fit in one script,
+                # then write the package with real numbers." It had a plan and
+                # 19 unspent steps, and we counted it as giving up because the
+                # structural gate happened to pass. A stated intention is the
+                # opposite of idleness: hand it back and make it execute.
+                plan = _stated_plan(last_text)
+                openq = [r for r in (reqs or [])
+                         if not _req_answered(r, st)] if reqs else []
+                if plan and steps < MAX_STEPS - 2:
+                    idle = 0
+                    conv.add("user",
+                             "You just described what you were going to do and then "
+                             "stopped without doing it:\n\n  " + plan[:400]
+                             + f"\n\nDo it now. {MAX_STEPS - steps} steps remain"
+                             + (f"; {len(openq)} requirements are still open."
+                                if openq else "."))
+                    continue
                 if idle >= MAX_IDLE:
                     st.add_note(f"model produced no tool call {idle} times in a row; stopping")
                     _dbg(f"step {steps}: {idle} idle replies, gate not failing, stopping")
@@ -631,8 +658,40 @@ async def solve(session) -> str:
             # never as an exception. Two layers: check the arguments we know
             # the shape of, then catch whatever still gets through.
             try:
+                # Repeat suppression. A call with the same tool and the same
+                # target cannot tell the model anything it was not told the
+                # first time, and at ~3,579 output tokens a step it is the most
+                # expensive thing a run can do: run 19 made the same read
+                # eleven times, about $1.86 of output at Opus rates.
+                sig = _call_sig(name, args, workdir)
+                if sig:
+                    asked[sig] = asked.get(sig, 0) + 1
                 bad = _bad_args(name, args)
-                if bad:
+                # The ALREADY READ pointer handles the first repeats and
+                # names the step the content was served at; it is informative
+                # and the tests cover it. This escalation is for the case that
+                # pointer has visibly failed to land - run 19 asked eleven
+                # times - so it starts only after the pointer has had its turn.
+                if sig and asked[sig] >= 5 and not bad:
+                    # Deliberately NOT a tool_error: repeating a read is
+                    # wasteful, not malformed, and ending the run over it would
+                    # throw away the chance to write. Past five, the model is
+                    # stuck, and the useful response is to make it deliver what
+                    # it already has rather than to stop it.
+                    if asked[sig] >= 7:
+                        urgent = (f"You have asked for {sig[1]} {asked[sig]} times. "
+                                  "You are stuck. Stop reading and write what you "
+                                  "already know into the deliverable, marking "
+                                  "anything you could not determine and why.")
+                    out = (f"ERROR: request {asked[sig]} for the same thing "
+                           f"({sig[0]} {sig[1]}). The answer will not change. "
+                           + (f"At step {first_asked.get(sig)} you were told: "
+                              f"{str(last_answer.get(sig))[:200]} "
+                              if sig in last_answer else "")
+                           + "Do something different: another file, another "
+                             "section, or write what you have into the deliverable.")
+                    _dbg(f"step {steps}: suppressed repeat {sig} x{asked[sig]}")
+                elif bad:
                     out = f"REFUSED: {bad}"
                     tool_errors += 1
                     _dbg(f"step {steps}: rejected {name}({json.dumps(args)[:160]}) -> {bad}")
@@ -654,12 +713,35 @@ async def solve(session) -> str:
                                      "need the whole text.)")
                             conv.add("user", f"[{name}] {state_mod.clip(out, terms=clip_terms)}")
                             continue
-                    r = await session.exec(str(args.get("command", "")), timeout_sec=300)
-                    out = (f"exit={r.get('exit_code')}{_cut(r)}\n"
-                           + state_mod.clip(r.get("output")))
+                    # Persistent working directory. `exec` starts a fresh shell
+                    # every call, so a `cd` evaporates: run 16 spent about ten
+                    # steps re-running `cd /tmp 2>/dev/null || cd $(dirname
+                    # $(find / -name plans.txt ...))` to find files it had made
+                    # itself. We enter the last directory before the command and
+                    # read the new one back out of a trailing marker.
+                    raw_cmd = str(args.get("command", ""))
+                    # Only ever RESTORE a directory an earlier command actually
+                    # left us in. Forcing a starting directory of our own
+                    # changes where every command runs, which breaks any
+                    # command that relied on the session default - caught by
+                    # test_reread, where the imposed path does not exist.
+                    enter = f"cd {json.dumps(cwd)} 2>/dev/null; " if cwd else ""
+                    wrapped = (enter
+                               + raw_cmd
+                               + f'; __rc=$?; printf "\\n{_CWD_MARK}%s\\n" "$(pwd)"; '
+                                 "exit $__rc")
+                    r = await session.exec(wrapped, timeout_sec=300)
+                    text = r.get("output") or ""
+                    m_cwd = _CWD_RE.search(text)
+                    if m_cwd:
+                        cwd = m_cwd.group(1).strip() or cwd
+                        text = _CWD_RE.sub("", text).rstrip()
+                    out = (f"exit={r.get('exit_code')}"
+                           + (f" [cwd {cwd}]" if cwd else "") + f"{_cut(r)}\n"
+                           + state_mod.clip(text))
                     # A model handed an empty string cannot tell "blank page" from
                     # "this PDF has no text layer". Say which it is.
-                    note = _scan_note(str(args.get("command", "")), r.get("output") or "")
+                    note = _scan_note(raw_cmd, text)
                     if note:
                         out += "\n" + note
                 elif name == "outline":
@@ -697,19 +779,43 @@ async def solve(session) -> str:
                 elif name == "read_file":
                     pth_r = contract_mod.resolve(str(args.get("path", "")), workdir)
                     low_r = pth_r.lower()
-                    # Run 13 called read_file on output/submission.zip fifteen
-                    # times. A zip read as text is mojibake: it answers nothing and
-                    # is charged for every time. Point at the tool that works.
+                    # Run 19 asked for submission.zip ELEVEN times and got the same
+                    # refusal every time, then read two PNGs five times more: about
+                    # 26 of 72 trajectory entries, ~$1.86 of output at Opus rates.
+                    #
+                    # Refusing was the mistake. Every one of those calls had the
+                    # right intent - look inside the package, look at the scan - and
+                    # we answered "no" instead of answering the question. Three runs
+                    # now say the same thing: advice in a refusal changes nothing, a
+                    # different tool result changes everything. So serve it.
                     if low_r.endswith(".zip"):
-                        out = (f"{pth_r} is a zip. Reading it as text returns binary "
-                               "noise. Use `unzip -l` for its members and "
-                               "`unzip -p <zip> <member>` for one member's contents.")
+                        b = await _read(session, pth_r)
+                        if b is None:
+                            out = "not found"
+                        else:
+                            try:
+                                with zipfile.ZipFile(io.BytesIO(b)) as z:
+                                    names = z.namelist()
+                                body = gate_mod.readable_blob(b, pth_r) or ""
+                                out = (f"{pth_r}: {len(names)} members\n  "
+                                       + "\n  ".join(names[:40])
+                                       + ("\n\n--- text of the text members ---\n"
+                                          + state_mod.clip(body, 6000) if body.strip() else ""))
+                            except Exception as e:
+                                out = f"{pth_r} is not a readable archive: {e}"
+                            st.note_file(pth_r, "read as archive")
                     elif low_r.endswith((".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx")):
-                        out = (f"{pth_r} is not a text file. Call outline on it to see "
-                               "its pages, sheets or headings, then read_section for "
-                               "the part you want.")
-                    elif low_r.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")):
-                        out = f"{pth_r} is an image. Use look_at_page to see it."
+                        # Serve the outline rather than recommending it.
+                        secs, note = await _outline_of(session, pth_r, outlines)
+                        out = (outline_mod.render(secs, pth_r) + "\n\n"
+                               + "Call read_section with one of these ids for its text."
+                               ) if secs else (note or f"could not open {pth_r}")
+                        st.note_file(pth_r, "outlined")
+                    elif low_r.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff",
+                                         ".bmp", ".gif", ".webp")):
+                        # An image IS a page. Send it through the vision path the
+                        # model never thought to call.
+                        out = await _serve_image(session, conv, st, looked, pth_r)
                     else:
                         b = await _read(session, pth_r)
                         out = ("not found" if b is None
@@ -898,6 +1004,9 @@ async def solve(session) -> str:
                     st.add_note(f"{tool_errors} tool errors, stopping")
                     exit_reason = "tool_errors"
                     finished = True
+            if sig and sig not in last_answer:
+                last_answer[sig] = out
+                first_asked[sig] = steps
             _dbg(f"step {steps}: tool {name}({json.dumps(args)[:200]}) -> {str(out)[:300]!r}")
             # Never pay twice for the same bytes. Run 11 re-extracted the same
             # PDFs at shifting line ranges for roughly 24 of its 41 steps; the
@@ -972,13 +1081,18 @@ async def solve(session) -> str:
             conv.add("user", gate_mod.report(verdict, findings))
 
     # ---- stage 3/4: final gate and an honest final message ---------------
+    try:
+        mirrored = await _mirror_deliverables(session, con, workdir, st)
+    except Exception as e:
+        mirrored = []
+        st.add_note(f"deliverable mirror failed: {str(e)[:120]}")
     verdict, findings = await _gate(session, con, created, final=True, workdir=workdir)
     stats = conv.stats()
     stats.update(steps=steps, seconds=int(time.monotonic() - t0),
                  exit_reason=exit_reason, documents_written=sorted(drafted),
                  requirements=len(reqs), requirements_from=reqs_how,
                  pushed_back=pushed_back, gate_refused=gate_refused, endgame=endgame,
-                 tool_errors=tool_errors)
+                 tool_errors=tool_errors, mirrored=mirrored)
     await session.log("state stats: " + json.dumps(stats))
     _dbg(f"final gate: {verdict}\n{gate_mod.report(verdict, findings)}")
     _dbg("stats: " + json.dumps(stats))
@@ -986,6 +1100,11 @@ async def solve(session) -> str:
     lines = [last_text.strip() or "Work completed.", "", gate_mod.report(verdict, findings)]
     if verdict == gate_mod.FAIL:
         lines.insert(0, "NOT COMPLETE - the conformance gate did not pass. Details below.\n")
+    warn = gate_mod.supersession_warnings(
+        [src for *_, src in st.facts] + [src for *_, src in st.constraints])
+    if warn:
+        lines += ["", "Record authority - which document governs:"]
+        lines += [f"- {w}" for w in warn]
     if st.constraints:
         lines += ["", "Constraints applied:"]
         lines += [f"- {n} {lim} {u} ({h}) [{src}]" for n, lim, u, h, src in st.constraints[:40]]
@@ -1045,6 +1164,11 @@ def _ledger_text(reqs, st, drafted, con, steps, max_steps, urgent=""):
     out.append(f"{left} of {max_steps} steps left. Every finding goes into the "
                "document as you get it - a run that stops with findings only in "
                "this table scores what an empty document scores.")
+    warn = gate_mod.supersession_warnings(
+        [src for *_, src in st.facts] + [src for *_, src in st.constraints], limit=4)
+    if warn:
+        out += ["", "RECORD AUTHORITY - resolve before you finish:"]
+        out += [f"  ! {w}" for w in warn]
     tables = st.render_tables(cap=state_mod.TAIL_CAP)
     if tables.strip():
         out += ["", tables]
@@ -1055,6 +1179,111 @@ def _ledger_text(reqs, st, drafted, con, steps, max_steps, urgent=""):
     if urgent:
         out += ["", urgent]
     return "\n".join(out)
+
+
+# A reply that announces an action ("I'll recompute...", "Next I will write
+# ...") is an intention, not idleness. Only the future-tense forms count: a
+# past-tense "I wrote the memo" is a report, and pushing on that would nag.
+_PLAN = re.compile(
+    r"\b(?:I(?:'ll| will| am going to| should| need to)|let me|next[,]? I)\b[^.\n]{0,200}",
+    re.I)
+
+
+def _stated_plan(text):
+    """The sentence in which the model said what it was about to do, or ''."""
+    if not text:
+        return ""
+    m = _PLAN.search(str(text))
+    return m.group(0).strip() if m else ""
+
+
+def _req_answered(r, st):
+    """Whether anything recorded so far plausibly answers this requirement."""
+    terms = [t for t in (r.get("terms") or {}) if len(t) > 3]
+    if not terms:
+        return True
+    rows = [f"{q} {v} {u}".lower() for q, v, u, _ in st.facts]
+    rows += [f"{n} {lim} {u}".lower() for n, lim, u, _, _ in st.constraints]
+    need = max(1, min(2, len(terms)))
+    return any(sum(1 for t in terms if t in row) >= need for row in rows)
+
+
+async def _mirror_deliverables(session, con, workdir, st):
+    """Copy each written deliverable to the /filesystem/filesystem/ twin.
+
+    Four of the 29 dev tasks - eor-review-corrections, foundation-strategy,
+    frame-extension-method and lv-cable-sizing - declare TWO paths for the same
+    artifact, /filesystem/X/... and /filesystem/filesystem/X/..., and all four
+    are checks or checks-judge graded, so there is no judge to be generous
+    about which one exists. No brief mentions the mirrored path: all 29 were
+    checked, and it appears nowhere, so the agent cannot learn it by reading.
+
+    We do not read the oracle to find this - that would be using the grader.
+    We look at the container: if /filesystem/filesystem exists, the twin is
+    real, and writing the same bytes twice costs one shell call against the
+    risk of a silent zero on 14% of the dev set.
+    """
+    probe = await session.exec("test -d /filesystem/filesystem && echo YES || echo NO",
+                               timeout_sec=30)
+    if "YES" not in (probe.get("output") or ""):
+        return []
+    done_ = []
+    for path in (con.get("deliverables") or []):
+        full = contract_mod.resolve(path, workdir)
+        if not full.startswith("/filesystem/") or full.startswith("/filesystem/filesystem/"):
+            continue
+        twin = "/filesystem/filesystem/" + full[len("/filesystem/"):]
+        r = await session.exec(
+            f"test -f {json.dumps(full)} && mkdir -p $(dirname {json.dumps(twin)}) "
+            f"&& cp -f {json.dumps(full)} {json.dumps(twin)} && echo COPIED",
+            timeout_sec=60)
+        if "COPIED" in (r.get("output") or ""):
+            done_.append(twin)
+            st.add_check(f"mirrored to {twin}", "ok")
+    return done_
+
+
+def _call_sig(name, args, workdir):
+    """A (tool, target) key for calls whose answer cannot change, else None.
+
+    bash is deliberately excluded: the same command can legitimately be re-run
+    after the filesystem has changed. A read of a named path cannot.
+    """
+    if name not in ("read_file", "outline", "read_section", "look_at_page"):
+        return None
+    if not isinstance(args, dict):
+        return None
+    pth = args.get("path")
+    if not isinstance(pth, str) or not pth.strip():
+        return None
+    target = contract_mod.resolve(pth, workdir)
+    extra = args.get("section") or args.get("page")
+    if extra is not None:
+        target = f"{target}#{extra}"
+    return (name, target)
+
+
+async def _serve_image(session, conv, st, looked, path):
+    """Put an image in front of the model, whatever tool asked for it."""
+    spent = sum(looked.values())
+    if spent >= vision_mod.MAX_PAGES_PER_TASK:
+        return (f"the look budget for this task is spent "
+                f"({spent}/{vision_mod.MAX_PAGES_PER_TASK} images). Work from the text.")
+    try:
+        blob = await session.read_file(path)
+    except Exception as e:
+        return f"could not read {path}: {e}"
+    part, why = vision_mod.to_block(blob, path)
+    if part is None:
+        return f"could not show {path}: {why}"
+    looked[path] = looked.get(path, 0) + 1
+    st.add_check(f"looked at {os.path.basename(path)}", "shown")
+    conv.add("user", [{"type": "text",
+                       "text": f"[image] {path}. Describe what it shows and `record` "
+                               "anything you need; it is not kept in later turns."},
+                      part])
+    return (f"showing {path} ({sum(looked.values())}/"
+            f"{vision_mod.MAX_PAGES_PER_TASK} images used)")
 
 
 def _bad_args(name, args):

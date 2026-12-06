@@ -408,3 +408,85 @@ def report(verdict, findings):
     for sev, path, msg in findings:
         lines.append(f"  [{sev}] {path}: {msg}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Record authority and supersession.
+#
+# The project's hypothesis is that tracking a fact's source AND revision is
+# what separates a passing answer from a plausible one. Until now the harness
+# recorded sources but never ranked them, so an answer resting on a superseded
+# drawing read exactly like one resting on the governing record.
+#
+# The order below is the ordinary construction-document hierarchy: a later,
+# higher-authority instrument governs over an earlier or lower one. It is a
+# heuristic about document *names*, not a legal rule, so it only ever WARNS -
+# it never fails a package, because a run that cites Rev B for a reason we
+# cannot see should not be blocked by a regex.
+AUTHORITY = [
+    ("ahj", 100), ("authority having jurisdiction", 100),
+    ("addendum", 90), ("addenda", 90),
+    ("rfi", 80), ("request for information", 80),
+    ("field directive", 70), ("field order", 70), ("change order", 70),
+    ("ifc", 60), ("issued for construction", 60),
+    ("bid", 50), ("issued for bid", 50),
+    ("permit", 40),
+    ("preliminary", 20), ("prelim", 20), ("draft", 20), ("for review", 20),
+]
+_REV = re.compile(r"\b(?:rev(?:ision)?\.?\s*([A-Z0-9]{1,3}))\b", re.I)
+
+
+def authority_of(name):
+    """(rank, label) for a record name; higher rank governs."""
+    low = (name or "").lower()
+    best = (0, "")
+    for word, rank in AUTHORITY:
+        if word in low and rank > best[0]:
+            best = (rank, word)
+    return best
+
+
+def supersession_warnings(sources, limit=8):
+    """Where two cited records cover the same subject at different authority.
+
+    `sources` is the list of record names the run cited. Two names that share
+    a document stem but differ in revision letter, or that name the same
+    subject at different authority levels, are flagged so the final message can
+    say which one the numbers rest on.
+    """
+    out, seen = [], set()
+    rows = [(s, authority_of(s), _REV.search(s or "")) for s in sources if s]
+    for i, (a, (ra, la), reva) in enumerate(rows):
+        for b, (rb, lb), revb in rows[i + 1:]:
+            if a == b:
+                continue
+            stem_a = re.sub(r"[^a-z0-9]+", " ", (a or "").lower()).split()
+            stem_b = re.sub(r"[^a-z0-9]+", " ", (b or "").lower()).split()
+            shared = set(stem_a) & set(stem_b)
+            shared -= {"rev", "revision", "the", "and", "for", "of", "a", "b", "c"}
+            # Two shared words normally, but ONE is enough when both names
+            # carry an explicit revision marker: "Spillway Report Rev B" and
+            # "Spillway Report Rev C" share only "spillway" once the generic
+            # words are dropped, and they are plainly the same document.
+            both_rev = bool(reva and revb)
+            if len(shared) < (1 if both_rev else 2):
+                continue
+            if not shared:
+                continue
+            key = tuple(sorted((a, b)))
+            if key in seen:
+                continue
+            if ra != rb:
+                seen.add(key)
+                hi, lo = (a, b) if ra > rb else (b, a)
+                out.append(f"{hi} outranks {lo} ({max(la, lb)} over "
+                           f"{lb if ra > rb else la}); say which one the numbers use")
+            elif reva and revb and reva.group(1).upper() != revb.group(1).upper():
+                seen.add(key)
+                hi, lo = ((a, b) if reva.group(1).upper() > revb.group(1).upper()
+                          else (b, a))
+                out.append(f"{hi} supersedes {lo} by revision; "
+                           "say which one the numbers use")
+            if len(out) >= limit:
+                return out
+    return out
