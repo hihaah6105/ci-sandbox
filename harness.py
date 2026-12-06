@@ -725,10 +725,19 @@ async def solve(session) -> str:
                     # changes where every command runs, which breaks any
                     # command that relied on the session default - caught by
                     # test_reread, where the imposed path does not exist.
-                    enter = f"cd {json.dumps(cwd)} 2>/dev/null; " if cwd else ""
+                    # NEWLINES, not semicolons. Run 23 appended `; __rc=$?...`
+                    # on the same line as the command and Opus writes most of
+                    # its python as `python3 - <<'E' ... E`: the appended text
+                    # landed on the delimiter line, so `E;` never terminated
+                    # the heredoc, bash swallowed the rest of the wrapper into
+                    # the script, and every such command died with a syntax
+                    # error. Opus then spent 60 steps fighting a broken shell
+                    # and wrote no deliverable at all. A newline leaves the
+                    # delimiter alone.
+                    enter = f"cd {json.dumps(cwd)} 2>/dev/null\n" if cwd else ""
                     wrapped = (enter
                                + raw_cmd
-                               + f'; __rc=$?; printf "\\n{_CWD_MARK}%s\\n" "$(pwd)"; '
+                               + f'\n__rc=$?\nprintf "\\n{_CWD_MARK}%s\\n" "$(pwd)"\n'
                                  "exit $__rc")
                     r = await session.exec(wrapped, timeout_sec=300)
                     text = r.get("output") or ""
