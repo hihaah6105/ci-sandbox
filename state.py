@@ -147,7 +147,17 @@ class State:
         for p_ in (c.get("deliverables") or []):
             parts.append(f"- MUST EXIST: {p_}")
         for m in (c.get("zip_members") or []):
-            parts.append(f"- archive member: {m['name']}")
+            line = f"- archive member: {m['name']}"
+            if m.get("note"):
+                line += f" - {m['note']}"
+            parts.append(line)
+            # The brief's own column list, carried into the cached block so the
+            # schema is in front of the agent at every step. Without it the
+            # agent re-derived the schema each time it wrote a member, and run
+            # 25 produced a one-row schedule.csv against a brief asking for one
+            # row per activity.
+            if m.get("columns"):
+                parts.append(f"    columns: {', '.join(m['columns'])}")
         for sheet, cols in (c.get("sheets") or {}).items():
             parts.append(f"- sheet {sheet}: {', '.join(cols)}")
         for layer in (c.get("cad_layers") or []):

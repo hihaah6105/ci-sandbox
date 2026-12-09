@@ -56,7 +56,43 @@ STOP = {
     "October", "November", "December",
 }
 
-KIND_WEIGHT = {"code": 6.0, "sheet": 3.0, "date": 2.0, "name": 2.0}
+KIND_WEIGHT = {"code": 6.0, "sheet": 3.0, "date": 2.0, "name": 2.0, "topic": 2.5}
+
+# Words that describe a FORMAT or a FOLDER, never a subject. Before
+# 2026-12-09 these were live retrieval keys, so every .docx in the corpus
+# scored for being a .docx and every file under specs/ scored for the folder.
+# On cooling-water-flush-plan that put a water-availability memo first and the
+# governing flushing specification ninth of ten.
+NOISE = {
+    "csv", "doc", "docx", "dwg", "dxf", "eml", "ifc", "jpg", "json", "md",
+    "msg", "pdf", "png", "pptx", "txt", "xls", "xlsx", "zip", "file", "files",
+    "folder", "document", "documents", "attachment", "attachments", "copy",
+    "spec", "specs", "drawing", "drawings", "vendor", "site", "cx", "rfi",
+    "correspondence", "commissioning", "schedules", "output", "submission",
+    "deliverable", "deliverables", "column", "columns", "row", "rows",
+    "table", "tables", "sheet", "sheets", "page", "pages", "name", "names",
+}
+
+# retrieval.STOP was built for proper-noun filtering and is too small to screen
+# ordinary prose: "that", "every", "from", "with", "your", "must" all survived
+# it and became retrieval keys.
+FUNCTION_WORDS = {
+    "about", "above", "across", "after", "again", "against", "along", "also",
+    "among", "another", "antoher", "around", "because", "been", "before",
+    "being", "below", "between", "both", "cannot", "come", "comes", "could",
+    "does", "doing", "done", "down", "during", "each", "either", "else",
+    "enough", "even", "ever", "every", "from", "further", "give", "given",
+    "gives", "goes", "going", "have", "having", "here", "however", "into",
+    "itself", "just", "keep", "less", "like", "made", "make", "makes", "many",
+    "may", "might", "more", "most", "much", "must", "need", "needs", "never",
+    "next", "none", "only", "onto", "other", "others", "over", "own", "per",
+    "rather", "same", "shall", "should", "since", "some", "such", "take",
+    "takes", "than", "that", "their", "them", "then", "there", "these",
+    "they", "this", "those", "through", "thus", "together", "toward", "under",
+    "until", "upon", "used", "uses", "using", "very", "want", "were", "what",
+    "when", "where", "whether", "which", "while", "will", "with", "within",
+    "without", "would", "your", "yours",
+}
 
 
 def keys(brief):
@@ -82,6 +118,26 @@ def keys(brief):
         out.setdefault(m.group(0), "date")
     for w in _proper_nouns(text):
         out.setdefault(w.lower(), "name")
+    # The subject nouns. A brief about flushing says "flush" thirteen times in
+    # lower case, and until 2026-12-09 none of it reached the ranker: keys()
+    # read codes, dates and capitalised names only, so the whole technical
+    # vocabulary of a mechanical task was invisible.
+    freq = {}
+    for m in re.finditer(r"[A-Za-z][A-Za-z\-]{3,}", text):
+        w = m.group(0).lower().strip("-")
+        if len(w) < 4 or w in STOP or w in NOISE or w in FUNCTION_WORDS:
+            continue
+        freq[w] = freq.get(w, 0) + 1
+    # Longest first, not commonest first. A brief says "circuit" 25 times and
+    # "passivation" twice, but it is "passivation" that identifies the one
+    # document holding the acceptance criteria. How common a term is across the
+    # CORPUS is handled below by the document-frequency weighting, which is the
+    # right place for it; ordering key selection by frequency in the BRIEF just
+    # crowds the specific terms out.
+    kept = sorted((w for w, n in freq.items() if n >= 2),
+                  key=lambda w: (-len(w), w))[:200]
+    for w in kept:
+        out.setdefault(w, "topic")
     return out
 
 
@@ -299,21 +355,29 @@ def plan(brief, paths, limit=25, extra=None):
     beaten = supersede(paths)
 
     # Document frequency, so a token in every filename carries no weight.
+    # Score against the FILE NAME, not the whole path. A term that matches the
+    # folder or the extension says nothing about what is in the document: with
+    # the full path in play, "specs" scored every file under specs/ equally and
+    # "docx" scored every Word file in the corpus, which is pure noise that
+    # swamped the real signal.
     df = {key: 0 for key in k}
-    low = [(p, p.lower()) for p in paths]
+    low = [(p, os.path.splitext(os.path.basename(p))[0].lower(),
+            os.path.dirname(p).lower()) for p in paths]
     for key in k:
         n = 0
-        for _, lp in low:
-            if key in lp:
+        for _, base, _d in low:
+            if key in base:
                 n += 1
         df[key] = n
 
     n_files = max(len(paths), 1)
     scored = []
-    for p, lp in low:
+    for p, base, folder in low:
         hits, score = [], 0.0
         for key, kind in k.items():
-            if df[key] == 0 or key not in lp:
+            if df[key] == 0 or key not in base:
+                continue
+            if key in NOISE:
                 continue
             share = df[key] / n_files
             if share > 0.60:                    # matches most of the corpus: no signal
@@ -321,6 +385,18 @@ def plan(brief, paths, limit=25, extra=None):
             weight = KIND_WEIGHT.get(kind, 1.0) * (1.0 - share)
             score += weight
             hits.append(key)
+        # Overlapping keys must not each be paid for. "hydro" and "hydrostatic"
+        # both match the one word Hydrostatic in a filename, and before this a
+        # partial test record outscored the governing specification purely by
+        # collecting four near-duplicate hits on the same two words.
+        if len(hits) > 1:
+            drop = {a for a in hits for b in hits if a != b and a in b}
+            if drop:
+                for a in drop:
+                    kind = k.get(a)
+                    share = df[a] / n_files
+                    score -= KIND_WEIGHT.get(kind, 1.0) * (1.0 - share)
+                hits = [x for x in hits if x not in drop]
         ext = os.path.splitext(p)[1].lower()
         score += _folder_prior(p)
         score -= READ_COST.get(ext, 0.5)

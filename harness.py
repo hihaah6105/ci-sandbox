@@ -133,12 +133,28 @@ How this harness works, and what it expects of you:
   markdown. The harness builds the real .docx, .xlsx or .pdf for you, so do not
   script python-docx or openpyxl. Markdown pipe tables become real worksheet rows.
   `write_file` refuses binary formats because text written to them is corrupt.
+- IF YOUR CONTRACT IS AN ARCHIVE (a submission.zip with named members), you do
+  not write the .zip and you do not zip anything yourself. Call write_document
+  once per member, with the member's own name as the path - write_document
+  "flush_plan.csv", not "output/pkg/flush_plan.csv". The harness keeps one copy
+  of each member and rebuilds the archive after every call, and tells you which
+  members are still missing. Writing the same member to a second directory does
+  nothing: it is the same member and it replaces the first.
+- A member is the thing its name says it is, not a memo about it. A .csv member
+  is a header row and data rows and nothing else - no prose, no preamble. A
+  .json member is the object the brief describes. Only a .md member is prose.
+  The length guidance below is for a document deliverable; a member is as long
+  as its rows require.
+- An empty file is refused. If a column cannot be computed yet, write the row
+  with the cell marked and the record it needs named, rather than leaving the
+  file blank - a blank file and a missing file score the same.
 - Write a complete draft EARLY, from whatever you know at the time, and improve it
   afterwards. Every write_document call replaces the whole file, so there is no
   cost to a first version that is wrong. A document that exists and is partly
   wrong scores; a perfect document you never wrote scores zero. Reading more is
   not progress while the deliverable is still empty.
-- HOW LONG: these deliverables are long. A graded answer to a memo task runs to
+- HOW LONG (document deliverables; for an archive see the member rule above):
+  these deliverables are long. A graded answer to a memo task runs to
   several thousand words - letterhead and addressee block, a bottom line, one
   numbered section per question the brief asks, every number carried to the
   precision you computed it at, the record and revision each number came from,
@@ -204,13 +220,35 @@ def _pending(findings):
             or "is empty" in msg.lower()]
 
 
-def _push(con, findings, drafted):
+def _push(con, findings, drafted, staged=()):
     """Say exactly which file is missing and exactly how to produce it."""
     want = ([p for p in _pending(findings) if p not in drafted]
             or [p for p in (con.get("deliverables") or []) if p not in drafted])
     bad = [f"- {p}: {msg}" for lvl, p, msg in (findings or [])
            if lvl == gate_mod.FAIL or "placeholder" in msg.lower()]
     target = want[0] if want else (con.get("output_dir") or "output/")
+    # A package is not writable with write_document, so until 2026-12-09 this
+    # message demanded a call the harness was guaranteed to refuse, every five
+    # steps, for 13 of the 29 dev tasks. Name the next missing member instead.
+    if is_package(con):
+        done_mem = sorted(staged or ())
+        todo = [m for m in member_names(con) if m not in set(done_mem)]
+        return (
+            "STOP READING AND WRITE THE DELIVERABLE.\n\n"
+            f"The archive needs {len(member_names(con))} members. "
+            + (f"Written so far: {', '.join(done_mem)}.\n" if done_mem
+               else "Nothing has been written yet.\n")
+            + (f"Still missing: {', '.join(todo)}.\n\n" if todo else "\n")
+            + (f"Call write_document with path {todo[0]!r} now, using what you "
+               "already know, then the next one. The harness rebuilds the archive "
+               "after every member, so a member that is wrong costs one call to "
+               "replace. Do not write the .zip yourself and do not read anything "
+               "else until every member exists.\n"
+               "A member is the table or document it is named for: a .csv is a "
+               "header row and data rows, a .json is the object the brief "
+               "describes, a .md is prose. Where a number is not yet computed, "
+               "name the record it needs rather than leaving the cell blank."
+               if todo else "Every member exists; check the archive and finish."))
     return (
         "STOP READING AND WRITE THE DELIVERABLE.\n\n"
         "The conformance gate is still failing:\n"
@@ -220,6 +258,164 @@ def _push(con, findings, drafted):
         "far better than no document, and you can replace it as many times as you "
         "like - every call overwrites the whole file. Do not read anything else "
         "until it exists.")
+
+
+# ---------------------------------------------------------------------------
+# Package deliverables.
+#
+# 13 of the 29 dev tasks deliver a submission.zip holding several named
+# members. Until 2026-12-09 the harness had no way to produce one: write_file
+# refuses .zip as a binary format, write_document refuses .zip because a zip is
+# not markdown, and _push told the model to call write_document on the .zip
+# anyway. Runs 23/24/25 all show the consequence - the model invents its own
+# staging folder (output/pkg, output/build, output/stage), gets pushed again,
+# invents another, and the graded archive stays empty or near-empty.
+#
+# The fix is to own the staging. Every write whose basename is a declared
+# member lands in ONE canonical directory whatever path the model asked for,
+# and the archive is rebuilt from that directory after each write. The model
+# cannot thrash across directories because there is only one.
+#
+# The staging directory lives outside the graded tree, so nothing extra is left
+# beside the deliverable.
+PKG_DIR = "/tmp/ple_package"
+
+
+def is_package(con):
+    """True when the deliverable is an archive with named members."""
+    return ((con.get("primary_format") or "").lower() == "zip"
+            and bool(con.get("zip_members")))
+
+
+def member_names(con):
+    return [str(m.get("name") or "").strip()
+            for m in (con.get("zip_members") or []) if str(m.get("name") or "").strip()]
+
+
+def member_for(path, con):
+    """The declared member this path is trying to be, or '' if it is not one.
+
+    Matched on basename, so output/flush_plan.csv, pkg/flush_plan.csv and a bare
+    flush_plan.csv are all the same member and all land in the same place.
+    """
+    if not is_package(con):
+        return ""
+    base = str(path or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    for name in member_names(con):
+        if base == name.lower():
+            return name
+    return ""
+
+
+def staged_path(name):
+    return f"{PKG_DIR}/{name}"
+
+
+async def assemble(session, con, workdir):
+    """Rebuild the archive from the staging directory. Returns (written, missing).
+
+    Never raises: a failure here must cost the assembly, not the run.
+    """
+    target = None
+    for d in (con.get("deliverables") or []):
+        if str(d).lower().endswith(".zip"):
+            target = contract_mod.resolve(str(d), workdir)
+            break
+    if not target:
+        return [], member_names(con)
+    want = member_names(con)
+    have = []
+    for name in want:
+        try:
+            b = await session.read_file(staged_path(name))
+        except Exception:
+            b = None
+        if b:
+            have.append((name, b))
+    if not have:
+        return [], want
+    # Start from what is already in the archive - the skeleton wrote a valid
+    # stub for every declared member - and overlay the members the agent has
+    # really written. Assembling from the staging directory alone would shrink
+    # the archive on the first real write and could leave it with fewer members
+    # than the placeholder had.
+    base = {}
+    try:
+        old_blob = await session.read_file(target)
+        if old_blob:
+            with zipfile.ZipFile(io.BytesIO(old_blob)) as z0:
+                for n in z0.namelist():
+                    if n in want:
+                        base[n] = z0.read(n)
+    except Exception:
+        base = {}
+    for name, b in have:
+        base[name] = b
+    buf = io.BytesIO()
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name in want:
+                if name in base:
+                    z.writestr(name, base[name])
+        parent = target.rsplit("/", 1)[0]
+        if parent:
+            await session.exec(f'mkdir -p {json.dumps(parent)}', timeout_sec=30)
+        await session.write_file(target, buf.getvalue())
+    except Exception as e:
+        _dbg(f"assemble failed: {e}")
+        return [n for n, _ in have], [n for n in want if n not in dict(have)]
+    got = [n for n, _ in have]
+    return got, [n for n in want if n not in got]
+
+
+def member_feedback(name, con, text):
+    """Deterministic check of one written member against the brief's own schema.
+
+    Reports missing columns and row count. It states what the brief asked for
+    and what arrived; it never supplies a value. Run 25 wrote a one-row
+    schedule.csv against "one row per activity" and nothing told it so.
+    """
+    spec = None
+    for m in (con.get("zip_members") or []):
+        if str(m.get("name") or "").lower() == str(name).lower():
+            spec = m
+            break
+    if not spec:
+        return ""
+    want = [c for c in (spec.get("columns") or [])]
+    rule = str(spec.get("note") or "")
+    body = str(text or "")
+    bits = []
+    if name.lower().endswith(".csv") and want:
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        header = [h.strip().strip('"').lower() for h in (lines[0].split(",") if lines else [])]
+        gone = [c for c in want if c.lower() not in header]
+        if gone:
+            bits.append(f"missing columns: {', '.join(gone)}")
+        rows = max(0, len(lines) - 1)
+        bits.append(f"{rows} data row(s)")
+        if rule and rows <= 1:
+            bits.append(f"the brief asks for {rule} - one row is almost certainly not all of them")
+        blank = 0
+        for ln in lines[1:]:
+            cells = [c.strip() for c in ln.split(",")]
+            blank += sum(1 for c in cells if c in ("", "--", "-", "TBD", "N/A", "n/a"))
+        if blank:
+            bits.append(f"{blank} empty or placeholder cell(s) - a blank cell scores nothing; "
+                        "put the value in, or name the record that would settle it")
+    return ("  check: " + "; ".join(bits)) if bits else ""
+
+
+def assembly_note(target, got, missing):
+    line = (f"{target} rebuilt: {len(got)} of {len(got) + len(missing)} members "
+            f"({', '.join(got) or 'none'}).")
+    if missing:
+        line += ("\nStill missing: " + ", ".join(missing)
+                 + ".\nWrite the next one with write_document, path "
+                 + repr(missing[0]) + ".")
+    else:
+        line += "\nEvery declared member is present."
+    return line
 
 
 async def _exists(session, path):
@@ -542,6 +738,7 @@ async def solve(session) -> str:
     idle = 0
     last_text = ""
     drafted = set()
+    staged = set()   # package members written so far
     looked = {}          # path -> pages rendered, for the vision budget
     nagged = False
     pushed_back = 0
@@ -637,7 +834,7 @@ async def solve(session) -> str:
                 st.add_note(f"model idled {idle} times with the gate still failing; stopping")
                 exit_reason = "idle_despite_failing_gate"
                 break
-            conv.add("user", _push(con, findings, drafted))
+            conv.add("user", _push(con, findings, drafted, staged))
             continue
         idle = 0
 
@@ -832,7 +1029,15 @@ async def solve(session) -> str:
                         st.note_file(pth_r, "read")
                 elif name == "write_file":
                     p = contract_mod.resolve(str(args.get("path", "")), workdir)
-                    if p.lower().endswith(BINARY_EXT):
+                    _mem = member_for(p, con)
+                    if _mem:
+                        p = staged_path(_mem)
+                    if not str(args.get("content", "")).strip():
+                        out = (f"REFUSED: that call would write 0 bytes to {p}. An empty "
+                               "file passes no check and reads as missing work. Write the "
+                               "content, or say in your state which record is missing.")
+                        st.add_note(f"refused an empty write to {p}")
+                    elif p.lower().endswith(BINARY_EXT):
                         out = (f"REFUSED: {p} is a binary document format. Writing text to it "
                                "would corrupt it and the conformance gate would fail to open "
                                "it. Build it with a script instead - python-docx for .docx, "
@@ -840,17 +1045,49 @@ async def solve(session) -> str:
                         st.add_note(f"refused a text write to {p}")
                     else:
                         try:
+                            await session.exec(
+                                f'mkdir -p {json.dumps(p.rsplit("/", 1)[0])}', timeout_sec=30)
                             n = await session.write_file(p, str(args.get("content", "")))
                             out = f"wrote {n} bytes to {p}"
+                            if _mem:
+                                staged.add(_mem)
+                                got, missing = await assemble(session, con, workdir)
+                                tgt = (con.get("deliverables") or ["submission.zip"])[0]
+                                out += "\n" + assembly_note(tgt, got, missing)
+                                if not missing:
+                                    drafted.add(tgt)
                         except Exception as e:
                             out = f"write failed: {e}"
                 elif name == "write_document":
                     p = contract_mod.resolve(str(args.get("path", "")), workdir)
                     md = str(args.get("markdown", ""))
-                    blob, why = document_mod.build(p, md)
-                    if blob is None:
+                    # A package member goes to the one staging path whatever
+                    # directory was asked for, so the archive cannot be built in
+                    # three places at once (runs 23/24/25).
+                    mem = member_for(p, con)
+                    if mem:
+                        p = staged_path(mem)
+                    elif is_package(con) and p.lower().endswith(".zip"):
+                        out = ("REFUSED: the archive is assembled by the harness, not written "
+                               "directly. Write each member with write_document - "
+                               + ", ".join(member_names(con))
+                               + " - and the archive is rebuilt after every one.")
+                        st.add_note("refused a direct write to the archive")
+                    blob, why = (None, None)
+                    if not out:
+                        blob, why = document_mod.build(p, md)
+                    # A member may legitimately be short: a schedule.csv can be a
+                    # header and three rows. Only a whole-document deliverable
+                    # carries the long-form floor.
+                    floor = 20 if mem else 200
+                    if out:
+                        pass
+                    elif blob is None:
                         out = f"REFUSED: {why}"
-                    elif len(md.strip()) < 200:
+                    elif not md.strip():
+                        out = (f"REFUSED: that call would write an empty {p}. An empty file "
+                               "passes no check and reads as missing work.")
+                    elif len(md.strip()) < floor:
                         out = (f"REFUSED: {len(md.strip())} characters is not a deliverable. "
                                "Write the complete document in one call - every section the "
                                "brief asks for, with the numbers and the sources you recorded.")
@@ -860,11 +1097,28 @@ async def solve(session) -> str:
                             if parent:
                                 await session.exec(f'mkdir -p {json.dumps(parent)}', timeout_sec=30)
                             n = await session.write_file(p, blob)
-                            drafted.add(p)
                             st.add_check(f"document written at {p}", f"{n} bytes")
-                            out = (f"wrote {n} bytes to {p} from {len(md)} characters of markdown. "
-                                   "The placeholder is gone. Check it reads correctly, then "
-                                   "improve it; call write_document again to replace it.")
+                            if mem:
+                                staged.add(mem)
+                                got, missing = await assemble(session, con, workdir)
+                                tgt = (con.get("deliverables") or ["submission.zip"])[0]
+                                fb = member_feedback(mem, con, md)
+                                out = (f"wrote {n} bytes as member {mem}.\n"
+                                       + (fb + "\n" if fb else "")
+                                       + assembly_note(tgt, got, missing))
+                                if not missing:
+                                    drafted.add(tgt)
+                            else:
+                                drafted.add(p)
+                                out = (f"wrote {n} bytes to {p} from {len(md)} characters of "
+                                       "markdown. The placeholder is gone. Check it reads "
+                                       "correctly, then improve it; call write_document again "
+                                       "to replace it.")
+                                if p not in (con.get("deliverables") or []):
+                                    out += ("\n\nNOTE: this path is not a deliverable in your "
+                                            "contract, so nothing here is graded. The graded "
+                                            "paths are: "
+                                            + ", ".join(con.get("deliverables") or []))
                         except Exception as e:
                             out = f"write failed: {e}"
                 elif name == "http":
@@ -1079,7 +1333,7 @@ async def solve(session) -> str:
         if not drafted and steps >= draft_by and (steps - draft_by) % PUSH_EVERY == 0:
             verdict, findings = await _gate(session, con, created, final=False, workdir=workdir)
             if verdict == gate_mod.FAIL or _pending(findings):
-                urgent = _push(con, findings, drafted)
+                urgent = _push(con, findings, drafted, staged)
                 conv.add("user", urgent)
                 if not nagged:
                     st.add_note(f"draft deadline passed at step {steps} with nothing written")

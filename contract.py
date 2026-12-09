@@ -164,12 +164,81 @@ def _fallback_path(text):
     return p[0] if p else None
 
 
+_ROWRULE = re.compile(r'(one row per [^.;]{3,60})', re.I)
+
+
+def _member_block(text, name):
+    """The brief's own description of one archive member: its row rule and columns.
+
+    The briefs introduce members as a numbered list - "1. `flush_plan.csv` - one
+    row per circuit and stage. Columns: `circuit_id` - `stage` - ..." - which the
+    heading pattern below never matched, so every member carried note:'' and the
+    agent had to re-derive the schema from the brief each time it wrote one. Run
+    25 wrote a one-row schedule.csv against a brief asking for one row per
+    activity; the baseline's scoring answer has 54.
+    """
+    # A member is usually named more than once - in a summary list near the top
+    # and again where its schema is given ("carrying the columns of
+    # `wire_schedule.csv`"). Take every occurrence, cut each at the next
+    # member heading, and keep the richest block. An earlier version required a
+    # lookahead to find that heading within the window, which silently failed
+    # whenever a member's description ran long - lv-cable-sizing captured
+    # nothing at all.
+    stop = re.compile(r'\n#{1,4}\s|\n\s*\d+\.\s*`[^`]+\.(?:' + EXT + r')`')
+    blobs = []
+    for mm in re.finditer(r'`' + re.escape(name) + r'`', text):
+        window = text[mm.end():mm.end() + 3000]
+        cut = stop.search(window)
+        blobs.append(window[:cut.start()] if cut else window)
+    if not blobs:
+        return '', []
+    blob = max(blobs, key=lambda b: (40 * ('```' in b), b.count('`'), len(b)))
+    rule = (_ROWRULE.search(blob) or [None, ''])
+    rule = rule.group(1).strip() if hasattr(rule, 'group') else ''
+    cols, seen = [], set()
+    # Three spellings across the dev briefs:
+    #   a) one backticked name per column, middot-separated  (cooling-water-flush-plan)
+    #   b) one backtick pair holding the whole comma list    (constraint_register.csv)
+    #   c) a fenced code block of comma-separated names      (lv-cable-sizing)
+    raw = []
+    fence = re.search(r'```[a-z]*\n(.{10,1200}?)```', blob, re.S | re.I)
+    if fence:
+        raw = [x.strip() for x in re.split(r'[,\n]', fence.group(1)) if x.strip()]
+    if not raw:
+        for tok in re.findall(r'`([^`]{1,200})`', blob):
+            parts = [x.strip() for x in tok.split(',')] if ',' in tok else [tok.strip()]
+            raw.extend(parts)
+    for c in raw:
+        # Column names in these briefs are lower-case snake_case. An ALL-CAPS
+        # token is an enum VALUE from a parenthetical gloss (MAKEUP, SEWER,
+        # HAUL, NONE), not a column, and picking those up inflated flush_plan
+        # from its 24 real columns to 28.
+        if not re.fullmatch(r'[a-z][a-z0-9_]{1,40}', c):
+            continue
+        if c not in seen:
+            seen.add(c)
+            cols.append(c)
+    return rule, cols[:40]
+
+
 def _members(text):
     out, seen = [], set()
     for m in re.finditer(r'^#{2,4}\s*\d+\.\s*`([^`]+\.(?:' + EXT + r'))`(.*)$', text, re.M | re.I):
         if m.group(1) not in seen:
             seen.add(m.group(1))
             out.append({'name': m.group(1), 'note': m.group(2).strip(' -—*')[:120]})
+    # Numbered-list form, which is what the briefs actually use.
+    if not out:
+        for m in re.finditer(r'^\s*\d+\.\s*`([^`]+\.(?:' + EXT + r'))`', text, re.M | re.I):
+            if m.group(1) not in seen:
+                seen.add(m.group(1))
+                out.append({'name': m.group(1), 'note': ''})
+    for item in out:
+        rule, cols = _member_block(text, item['name'])
+        if rule and not item['note']:
+            item['note'] = rule[:120]
+        if cols:
+            item['columns'] = cols
     if not out and 'containing' in text:
         for m in re.finditer(r'`([A-Za-z0-9_\-]+\.(?:' + EXT + r'))`', text.split('containing', 1)[1]):
             if m.group(1) not in seen:
