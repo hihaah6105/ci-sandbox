@@ -20,6 +20,53 @@ import json, os, time, urllib.error, urllib.request
 TIMEOUT = int(os.environ.get("PLE_HTTP_TIMEOUT", "300"))
 RETRIES = int(os.environ.get("PLE_HTTP_RETRIES", "5"))
 
+# Rate limiting. Run 28 died at step 26 of 100 after 120 seconds on
+# "HTTP 429: You exceeded your current quota": 26 calls in 120 s is ~13/min,
+# right at the free tier's 15 RPM ceiling. The old backoff was
+# min(2**attempt, 30) over 5 attempts - 31 seconds in total, which gives up
+# INSIDE the 60-second window a per-minute quota needs to clear.
+#
+# Two separate mechanisms now:
+#   PLE_RATE_RPM  paces outgoing calls so the quota is not hit in the first
+#                 place (0 = unpaced, the right setting for a paid endpoint).
+#   QUOTA_*       waits out a 429 properly when one happens anyway.
+RATE_RPM = float(os.environ.get("PLE_RATE_RPM", "0") or 0)
+QUOTA_RETRIES = int(os.environ.get("PLE_QUOTA_RETRIES", "4"))
+QUOTA_WAIT = float(os.environ.get("PLE_QUOTA_WAIT", "65"))
+# Total time this process may spend waiting on quota before concluding the
+# limit is daily rather than per-minute. A per-minute quota clears in about a
+# minute; a daily one never will, and burning the agent budget on it is worse
+# than failing with a clear message.
+QUOTA_BUDGET = float(os.environ.get("PLE_QUOTA_BUDGET", "900"))
+
+_last_call = [0.0]      # monotonic time of the previous request
+_quota_spent = [0.0]    # seconds this process has slept on 429s
+
+
+def _pace():
+    """Space requests so we stay under RATE_RPM."""
+    if RATE_RPM <= 0:
+        return
+    gap = 60.0 / RATE_RPM
+    wait = _last_call[0] + gap - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _last_call[0] = time.monotonic()
+
+
+def _retry_after(e, default):
+    """Seconds to wait, honouring a Retry-After header when the server sends one."""
+    try:
+        raw = e.headers.get("Retry-After") if getattr(e, "headers", None) else None
+    except Exception:
+        raw = None
+    if raw:
+        try:
+            return max(1.0, min(float(str(raw).strip()), 300.0))
+        except (TypeError, ValueError):
+            pass
+    return default
+
 
 class ModelError(RuntimeError):
     pass
@@ -28,7 +75,9 @@ class ModelError(RuntimeError):
 def _post(url, headers, payload):
     body = json.dumps(payload).encode()
     last = None
-    for attempt in range(RETRIES):
+    attempt = quota_hits = 0
+    while attempt < RETRIES:
+        _pace()
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -36,12 +85,30 @@ def _post(url, headers, payload):
         except urllib.error.HTTPError as e:
             detail = e.read()[:600].decode("utf8", "replace")
             last = f"HTTP {e.code}: {detail}"
-            # 429 and 5xx are worth waiting out; 4xx otherwise is our bug
-            if e.code != 429 and e.code < 500:
+            if e.code == 429:
+                # A quota 429 is not an ordinary transient error: it needs the
+                # window to roll over, and it does not consume a normal retry.
+                quota_hits += 1
+                if quota_hits > QUOTA_RETRIES:
+                    raise ModelError(
+                        f"quota exhausted after {quota_hits} waits "
+                        f"({_quota_spent[0]:.0f}s slept): {last}") from None
+                delay = _retry_after(e, QUOTA_WAIT)
+                if _quota_spent[0] + delay > QUOTA_BUDGET:
+                    raise ModelError(
+                        f"quota budget of {QUOTA_BUDGET:.0f}s exhausted - the limit "
+                        f"looks daily rather than per-minute, so waiting will not "
+                        f"clear it: {last}") from None
+                _quota_spent[0] += delay
+                time.sleep(delay)
+                continue
+            # 5xx is worth waiting out; any other 4xx is our bug
+            if e.code < 500:
                 raise ModelError(last) from None
         except Exception as e:                       # network blip
             last = f"{type(e).__name__}: {e}"
         time.sleep(min(2 ** attempt, 30))
+        attempt += 1
     raise ModelError(f"gave up after {RETRIES} attempts: {last}")
 
 

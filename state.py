@@ -158,6 +158,16 @@ class State:
             # row per activity.
             if m.get("columns"):
                 parts.append(f"    columns: {', '.join(m['columns'])}")
+        for a in (self.contract.get("app_servers") or []):
+            # Discovered once at step 0 and static thereafter, so this belongs in
+            # the cached block: the Evidence table clips a fact's detail to a few
+            # characters, which turned "tools: search_email, get_message" into
+            # "tools: search_em".
+            line = f"- app server {a.get('name')} at {a.get('url')}"
+            if a.get("tools"):
+                line += "\n    call these with the http tool (JSON-RPC tools/call): " \
+                        + ", ".join(a["tools"])
+            parts.append(line)
         for sheet, cols in (c.get("sheets") or {}).items():
             parts.append(f"- sheet {sheet}: {', '.join(cols)}")
         for layer in (c.get("cad_layers") or []):

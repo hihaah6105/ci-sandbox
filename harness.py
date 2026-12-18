@@ -440,6 +440,48 @@ PROBE = (
 )
 
 
+async def _mcp_tools(session, url):
+    """Ask one MCP server what tools it offers. Returns a list of names.
+
+    The task frame carries `mcp_servers`, and taskbridge's `session.http` is
+    already MCP-aware, so the model could always reach these servers - but it
+    was never told what was behind them, so it would have had to guess the
+    JSON-RPC itself. One `tools/list` call at step 0 turns an unknown URL into
+    a named capability. Never raises: a server that does not answer is simply
+    not described.
+    """
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                      "params": {}}).encode()
+    try:
+        r = await session.http(url, method="POST",
+                               headers={"content-type": "application/json",
+                                        "accept": "application/json, text/event-stream"},
+                               body=req, timeout_sec=30)
+    except Exception as e:
+        _dbg(f"mcp tools/list failed for {url}: {e}")
+        return []
+    raw = r.get("body") or b""
+    text = raw.decode("utf8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    # Streamable HTTP may answer as SSE: pull the data lines out before parsing.
+    if "data:" in text and not text.lstrip().startswith("{"):
+        text = "\n".join(ln[5:].strip() for ln in text.splitlines()
+                          if ln.startswith("data:"))
+    names = []
+    for chunk in (text or "").splitlines() or [""]:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            doc = json.loads(chunk)
+        except Exception:
+            continue
+        for t in ((doc.get("result") or {}).get("tools") or []):
+            n = str(t.get("name") or "").strip()
+            if n and n not in names:
+                names.append(n)
+    return names
+
+
 async def _capabilities(session, st):
     """Record the container's readers/writers and the task's app servers."""
     for s in (getattr(session, "mcp_servers", None) or []):
@@ -448,7 +490,13 @@ async def _capabilities(session, st):
         url = str(s.get("url") or "").strip()
         if url:
             name = str(s.get("name") or s.get("id") or "app")
-            st.add_fact(f"app server {name}", url, "", "task mcp_servers")
+            tools = await _mcp_tools(session, url)
+            st.contract.setdefault("app_servers", []).append(
+                {"name": name, "url": url, "tools": tools})
+            st.add_fact(f"app server {name}", url,
+                        (f"{len(tools)} tools" if tools else ""), "task mcp_servers")
+            if tools:
+                _dbg(f"mcp {name}: {len(tools)} tools")
     try:
         r = await session.exec(PROBE, timeout_sec=120)
         found = sorted({ln.strip()[5:] for ln in (r.get("output") or "").splitlines()
