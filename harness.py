@@ -260,6 +260,11 @@ async def solve(session: taskbridge.Session) -> str:
           NODE_NO_WARNINGS="1",
           TASK_WORKDIR=session.workdir,
       )
+      # Dev-only change to the starter: free-tier pacing (ratelimit.cjs).
+      # Inactive unless PLE_RATE_RPM > 0; it only waits, never edits requests.
+      if float(os.environ.get("PLE_RATE_RPM") or 0) > 0:
+        shim = f"--require {HERE / 'ratelimit.cjs'}"
+        env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " " + shim).strip()
       name, model = await asyncio.to_thread(
           configure, agent_dir, relay, session, env
       )
