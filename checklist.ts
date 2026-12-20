@@ -177,15 +177,33 @@ def nums(s):
         try: out.append(float(m.replace(",", "")))
         except ValueError: pass
     return out
+def resolve(target):
+    # Relative targets: try the working directory, then any folder below it
+    # whose path ends with the target (the task folder is often one level down).
+    if target.startswith("/"):
+        return target if os.path.isfile(target) else None
+    p = os.path.join(workdir, target)
+    if os.path.isfile(p):
+        return p
+    tail = "/" + target.lstrip("./")
+    for root, dirs, files in os.walk(workdir):
+        if root[len(workdir):].count("/") > 4:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            full = os.path.join(root, f)
+            if full.endswith(tail):
+                return full
+    return None
 res = {}
 for it in req["items"]:
     iid, kind = it.get("id"), it.get("kind")
     target = (it.get("target") or "").strip()
     if not target:
         res[iid] = "no target path given"; continue
-    path = target if target.startswith("/") else os.path.join(workdir, target)
-    path = path.split("::")[0]
-    if not os.path.isfile(path):
+    path = resolve(target.split("::")[0])
+    if not path:
         res[iid] = "target file %s does not exist" % target; continue
     st = os.stat(path)
     if st.st_size == 0:
