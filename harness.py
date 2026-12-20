@@ -41,6 +41,7 @@ import subprocess
 import tempfile
 from typing import Any
 
+import pacer
 import taskbridge
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -260,11 +261,16 @@ async def solve(session: taskbridge.Session) -> str:
           NODE_NO_WARNINGS="1",
           TASK_WORKDIR=session.workdir,
       )
-      # Dev-only change to the starter: free-tier pacing (ratelimit.cjs).
-      # Inactive unless PLE_RATE_RPM > 0; it only waits, never edits requests.
-      if float(os.environ.get("PLE_RATE_RPM") or 0) > 0:
-        shim = f"--require {HERE / 'ratelimit.cjs'}"
-        env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " " + shim).strip()
+      # Dev-only change to the starter: route Gemini calls through pacer.py,
+      # which waits out free-tier per-minute 429s that Pi treats as fatal.
+      # Inactive unless PLE_RATE_RPM > 0. Requests are forwarded unchanged.
+      rpm = float(os.environ.get("PLE_RATE_RPM") or 0)
+      upstream = os.environ.get("PLE_GEMINI_UPSTREAM") or os.environ.get(
+          "GOOGLE_GEMINI_BASE_URL")
+      if rpm > 0 and upstream:
+        os.environ["PLE_GEMINI_UPSTREAM"] = upstream
+        pace = await pacer.Pacer(upstream, rpm).__aenter__()
+        os.environ["GOOGLE_GEMINI_BASE_URL"] = pace.url
       name, model = await asyncio.to_thread(
           configure, agent_dir, relay, session, env
       )
