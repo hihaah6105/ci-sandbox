@@ -1,23 +1,13 @@
-# Local development only. kit check will never call this submittable, by design:
-# the competition accepts only google-cloud/<id> models.
-#
-# Google AI Studio via its OpenAI-compatible layer. Set MODEL_API_KEY to an AI
-# Studio key (aistudio.google.com/apikey).
-#
-# Why this model: Gemini models support function calling, which this harness
-# depends on. Gemma's free limits are far more generous on requests per day
-# (14,400 vs 500) but only 16K tokens/min, and its tool-calling support through
-# the OpenAI layer is unconfirmed - test it before switching.
-#
-#   gemini-3.5-flash-lite   15 RPM   250K TPM   500 RPD   tools: yes
-#   gemma-4-26b-a4b-it      30 RPM    16K TPM  14.4K RPD  tools: UNCONFIRMED
-#
-# Google does not publish these; they are per Google Cloud project and visible
-# at aistudio.google.com/rate-limit. Read your own numbers there.
-name: contract-first-dev
-model_api: openai-compatible/gemini-3.5-flash-lite
-model_base_url: https://generativelanguage.googleapis.com/v1beta/openai
+# Dev comparison only, never a submission. This is the unchanged official Pi
+# starter (hihaah6105/ple-agent-harness), pointed at the same free model our own
+# harness used in runs 28/29, so the harness is the thing being compared.
+# gemini/ makes the kit hand Pi Google's native API, which is the route the
+# starter was built for and the one a google-cloud/gemini model uses in Stage 2.
+# The kit reads the key from GEMINI_API_KEY (set from the MODEL_API_KEY secret).
+name: pi-starter-dev
+model_api: gemini/gemini-3.5-flash-lite
 install: >-
-  uv venv --python 3.12 /opt/harness/venv
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py
