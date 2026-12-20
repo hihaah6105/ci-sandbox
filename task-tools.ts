@@ -28,6 +28,7 @@ import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {registerChecklist} from './checklist.ts';
 
 const RELAY = process.env.TASK_RELAY_URL ?? "";
 const WORKDIR = process.env.TASK_WORKDIR ?? "/";
@@ -194,4 +195,7 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event) => {
 		event.systemPromptOptions.cwd = WORKDIR;
 	});
+
+	// Dev ladder rung 1 (off unless PLE_CHECKLIST is self or verify).
+	registerChecklist(pi, relay, WORKDIR);
 }

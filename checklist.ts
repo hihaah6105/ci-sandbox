@@ -1,0 +1,347 @@
+/**
+ * Rung 1 of the dev ladder (not part of the official starter): a checklist the
+ * model writes and keeps, plus a check when the model tries to stop.
+ *
+ * PLE_CHECKLIST selects the mode:
+ *   off    - nothing changes (the default, so the baseline stays the baseline)
+ *   self   - the model writes and ticks its own checklist; when it stops with
+ *            items still open (or no checklist), it is sent back to work.
+ *            Ticks are also verified, but only logged (the false-done rate).
+ *   verify - as self, and ticks that fail verification count as open.
+ * PLE_CHECKLIST_SENDBACKS caps the send-backs (default 3).
+ *
+ * The checklist lives in /tmp/ple_notes in the task container, outside the
+ * deliverables. Nothing here knows any task's answer: every check compares the
+ * model's own claims with the instruction, the tool log, or the files it wrote.
+ */
+import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+
+export type Mode = 'off' | 'self' | 'verify';
+export type Relay = (route: string, body: object) => Promise<{output?: string; content_b64?: string}>;
+
+export interface Item {
+	id?: string;
+	kind?: string;
+	quote?: string;
+	target?: string;
+	where?: string;
+	status?: string;
+	evidence?: string;
+}
+
+export const NOTES_DIR = '/tmp/ple_notes';
+export const CHECKLIST = `${NOTES_DIR}/checklist.json`;
+const KINDS = ['read', 'compute', 'write', 'answer'];
+const STATUSES = ['open', 'done', 'cannot_do'];
+
+export function note(mode: Mode): string {
+	const verify =
+		mode === 'verify'
+			? ' Every item marked done will be checked against the files and your tool history.'
+			: '';
+	return `
+
+Working method (checklist):
+1. Before any other work, read the instruction and write ${CHECKLIST} as JSON: {"items": [...]}. Make one item for each thing the task asks for: every deliverable file to write, every input file or source to read, every value to compute, and every question to answer. Each item has these fields:
+   - id: "C1", "C2", ...
+   - kind: "read", "compute", "write" or "answer"
+   - quote: the exact words of the instruction that ask for it, copied word for word
+   - target: the file path to read, or the deliverable path the result goes into
+   - where: optional sheet, section or column name in the target
+   - status: "open", "done" or "cannot_do"
+   - evidence: for done, the output path and cell, or the value, that shows it; for cannot_do, the reason
+2. Update the checklist as you work. Set an item to done only when the result is really in the deliverable. Add items when you find more work. Never delete or reword items.
+3. If something truly cannot be done, mark it cannot_do and give the reason. An honest cannot_do is better than a done that is not true.
+4. Keep a short read index in ${NOTES_DIR}/notes.md: for each file you read, its path, the pages or sheets, and the key facts and numbers you took from it. Check it before reading a file again.
+5. When you stop, the checklist is checked, and you are sent back if items are still open.${verify}`;
+}
+
+export function normalize(s: string): string {
+	return s
+		.toLowerCase()
+		.replace(/[`*_>#"'“”‘’]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** Parses checklist JSON text into items, or returns an error message. */
+export function parseChecklist(text: string): {items?: Item[]; error?: string} {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch (err) {
+		return {error: `${CHECKLIST} is not valid JSON (${(err as Error).message}).`};
+	}
+	const items = Array.isArray(data) ? data : (data as {items?: unknown})?.items;
+	if (!Array.isArray(items) || items.length === 0) {
+		return {error: `${CHECKLIST} must be {"items": [...]} with at least one item.`};
+	}
+	return {items: items as Item[]};
+}
+
+/** Problems a reader can see from the checklist and the instruction alone. */
+export function shapeProblems(items: Item[]): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	items.forEach((it, i) => {
+		const id = it.id || `item ${i + 1}`;
+		if (!it.id) out.push(`${id}: has no id.`);
+		else if (seen.has(it.id)) out.push(`${id}: the id is used twice.`);
+		seen.add(it.id ?? '');
+		if (!KINDS.includes(it.kind ?? '')) out.push(`${id}: kind must be one of ${KINDS.join(', ')}.`);
+		if (!STATUSES.includes(it.status ?? '')) out.push(`${id}: status must be one of ${STATUSES.join(', ')}.`);
+	});
+	return out;
+}
+
+export function openItems(items: Item[]): Item[] {
+	return items.filter((it) => it.status !== 'done' && it.status !== 'cannot_do');
+}
+
+export function quoteProblems(items: Item[], instruction: string): string[] {
+	const text = normalize(instruction);
+	const out: string[] = [];
+	for (const it of items) {
+		const q = normalize(it.quote ?? '');
+		if (q.length < 3) out.push(`${it.id}: has no quote from the instruction.`);
+		else if (!text.includes(q)) out.push(`${it.id}: its quote is not in the instruction word for word; copy the exact words.`);
+	}
+	return out;
+}
+
+const ASK =
+	/\b(must|shall|should|required?|provide|calculate|compute|determine|report|include|deliver|submit|prepare|state|list|estimate|check|verify|size|select|recommend)\b/i;
+
+function words(s: string): string[] {
+	return normalize(s)
+		.split(/[^a-z0-9.]+/)
+		.filter((w) => w.length > 3);
+}
+
+/** Sentences of the instruction that ask for something but no item quotes. */
+export function uncovered(items: Item[], instruction: string, max = 8): string[] {
+	const sentences = instruction
+		.split(/(?<=[.!?])\s+|\n+/)
+		.map((s) => s.trim())
+		.filter((s) => s.length >= 20 && s.length <= 400 && ASK.test(s));
+	const quoted = items.map((it) => new Set(words(it.quote ?? '')));
+	const out: string[] = [];
+	for (const s of sentences) {
+		const ws = words(s);
+		if (ws.length === 0) continue;
+		const covered = quoted.some((q) => ws.filter((w) => q.has(w)).length / ws.length >= 0.5);
+		if (!covered) out.push(s.length > 200 ? `${s.slice(0, 200)}...` : s);
+		if (out.length >= max) break;
+	}
+	return out;
+}
+
+/** True if the tool log shows `target` was opened by a read or named in a command. */
+export function wasRead(target: string, log: string[]): boolean {
+	const t = (target ?? '').trim();
+	if (!t) return false;
+	const base = t.split('/').pop() ?? t;
+	return log.some((entry) => entry.includes(t) || (base.length >= 4 && entry.includes(base)));
+}
+
+/**
+ * Python run inside the task container: checks done write/compute/answer items
+ * against the files themselves. Prints one JSON object {id: problem}.
+ */
+export const CHECKER = String.raw`
+import base64, json, os, re, sys, zipfile, io
+req = json.loads(base64.b64decode(sys.argv[1]))
+since = req.get("since") or 0
+workdir = req.get("workdir") or "/"
+PLACE = re.compile(r"\b(TBD|TODO|lorem ipsum|PLACEHOLDER|FIXME|to be determined|INSERT .{0,20} HERE)\b", re.I)
+NUM = re.compile(r"[-+]?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?")
+TEXTY = (".xml", ".txt", ".csv", ".md", ".json", ".html", ".htm", ".tex", ".svg", ".py", ".yaml", ".yml", ".rels")
+def text_of(data, depth=0):
+    if data[:2] == b"PK" and depth < 2:
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            parts = []
+            for n in z.namelist():
+                b = z.read(n)
+                if n.lower().endswith(TEXTY):
+                    parts.append(n + "\n" + b.decode("utf8", "ignore"))
+                elif b[:2] == b"PK":
+                    parts.append(text_of(b, depth + 1))
+            return re.sub(r"<[^>]+>", " ", "\n".join(parts))
+        except Exception:
+            pass
+    return data.decode("utf8", "ignore")
+def nums(s):
+    out = []
+    for m in NUM.findall(s):
+        try: out.append(float(m.replace(",", "")))
+        except ValueError: pass
+    return out
+res = {}
+for it in req["items"]:
+    iid, kind = it.get("id"), it.get("kind")
+    target = (it.get("target") or "").strip()
+    if not target:
+        res[iid] = "no target path given"; continue
+    path = target if target.startswith("/") else os.path.join(workdir, target)
+    path = path.split("::")[0]
+    if not os.path.isfile(path):
+        res[iid] = "target file %s does not exist" % target; continue
+    st = os.stat(path)
+    if st.st_size == 0:
+        res[iid] = "target file %s is empty" % target; continue
+    data = open(path, "rb").read()
+    text = "" if path.lower().endswith(".pdf") else text_of(data)
+    low = text.lower()
+    if kind == "write":
+        if st.st_mtime < since - 5:
+            res[iid] = "target file %s was not changed after the checklist was made" % target; continue
+        m = PLACE.search(text)
+        if m:
+            res[iid] = "target file %s still contains placeholder text '%s'" % (target, m.group(0)); continue
+        where = (it.get("where") or "").strip().lower()
+        if where and text and where not in low:
+            res[iid] = "'%s' was not found in %s" % (it.get("where"), target); continue
+    else:
+        ev = (it.get("evidence") or "").strip()
+        if not ev:
+            res[iid] = "no evidence value given"; continue
+        if not text:
+            continue
+        want = nums(ev)
+        if want:
+            have = nums(text)
+            if not any(any(abs(h - w) <= max(1e-9, 1e-3 * abs(w)) for h in have) for w in want):
+                res[iid] = "none of the numbers in its evidence (%s) appear in %s" % (ev[:80], target)
+        elif len(ev) >= 3 and ev.lower()[:60] not in low:
+            res[iid] = "its evidence text does not appear in %s" % target
+print(json.dumps(res))
+`;
+
+export interface Report {
+	mode: Mode;
+	sendback: number;
+	items: number;
+	done: number;
+	open: number;
+	cannot_do: number;
+	false_done: number;
+	problems: string[];
+}
+
+export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
+	const mode = (env.PLE_CHECKLIST ?? 'off') as Mode;
+	if (mode !== 'self' && mode !== 'verify') return;
+	const maxSendbacks = Number(env.PLE_CHECKLIST_SENDBACKS ?? 3);
+	let instruction = '';
+	let sendbacks = 0;
+	let frozen: Map<string, string> | undefined;
+	let since = 0;
+	const log: string[] = [];
+
+	const readChecklist = async (): Promise<string | undefined> => {
+		try {
+			const r = await relay('read_file', {path: CHECKLIST});
+			return Buffer.from(r.content_b64 ?? '', 'base64').toString('utf8');
+		} catch {
+			return undefined;
+		}
+	};
+	const exec = async (command: string): Promise<string> => {
+		const r = await relay('exec', {command, timeout_sec: 120});
+		return r.output ?? '';
+	};
+
+	pi.on('before_agent_start', (event) => {
+		if (!instruction) instruction = event.prompt;
+		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode);
+	});
+
+	pi.on('tool_result', async (event) => {
+		const input = event.input ?? {};
+		if (event.toolName === 'read' && typeof input.path === 'string') log.push(input.path);
+		if (event.toolName === 'bash' && typeof input.command === 'string') log.push(input.command);
+		// The first valid checklist is frozen: later versions may add items, not drop them.
+		const touched = typeof input.path === 'string' ? input.path : typeof input.command === 'string' ? input.command : '';
+		if (!frozen && touched.includes('checklist.json')) {
+			const text = await readChecklist();
+			const parsed = text ? parseChecklist(text) : {};
+			if (parsed.items) {
+				frozen = new Map(parsed.items.map((it) => [it.id ?? '', it.quote ?? '']));
+				since = Number((await exec('date +%s').catch(() => '0')).trim()) || 0;
+				console.error(`PLE_CHECKLIST frozen ${JSON.stringify({items: frozen.size})}`);
+			}
+		}
+	});
+
+	const verifyItems = async (items: Item[]): Promise<string[]> => {
+		const out: string[] = [];
+		const files: Item[] = [];
+		for (const it of items) {
+			if (it.status === 'cannot_do') {
+				if ((it.evidence ?? '').trim().length < 15) out.push(`${it.id}: cannot_do needs a real reason in evidence.`);
+			} else if (it.status === 'done') {
+				if (it.kind === 'read') {
+					if (!wasRead(it.target ?? '', log)) out.push(`${it.id}: marked done, but ${it.target || 'its target'} was never opened.`);
+				} else files.push(it);
+			}
+		}
+		if (files.length) {
+			const req = Buffer.from(JSON.stringify({items: files, since, workdir})).toString('base64');
+			const script = Buffer.from(CHECKER).toString('base64');
+			const raw = await exec(
+				`echo ${script} | base64 -d > /tmp/ple_check.py && python3 /tmp/ple_check.py ${req}`,
+			).catch((e) => `ERR ${e}`);
+			try {
+				const res = JSON.parse(raw.trim().split('\n').pop() ?? '{}') as Record<string, string>;
+				for (const [id, problem] of Object.entries(res)) out.push(`${id}: marked done, but ${problem}.`);
+			} catch {
+				console.error(`PLE_CHECKLIST checker unavailable: ${raw.slice(0, 200)}`);
+			}
+		}
+		return out;
+	};
+
+	pi.on('agent_before_settle', async (event) => {
+		if (event.outcome !== 'completed') return;
+		const text = await readChecklist();
+		const parsed = text ? parseChecklist(text) : {error: `There is no checklist at ${CHECKLIST}.`};
+		const problems: string[] = [];
+		let report: Report = {mode, sendback: sendbacks, items: 0, done: 0, open: 0, cannot_do: 0, false_done: 0, problems};
+		if (!parsed.items) {
+			problems.push(`${parsed.error} Write it now, covering everything the instruction asks for, then do the open items.`);
+		} else {
+			const items = parsed.items;
+			problems.push(...shapeProblems(items));
+			for (const it of openItems(items)) problems.push(`${it.id}: still open (${(it.quote ?? '').slice(0, 80)}).`);
+			const checks = [...quoteProblems(items, instruction), ...(await verifyItems(items))];
+			if (frozen) {
+				const ids = new Set(items.map((it) => it.id));
+				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
+			}
+			if (sendbacks === 0) {
+				const miss = uncovered(items, instruction);
+				if (miss.length) checks.push(`These parts of the instruction ask for something but no item quotes them. Add items for any that are real work:\n  - ${miss.join('\n  - ')}`);
+			}
+			report = {
+				...report,
+				items: items.length,
+				done: items.filter((it) => it.status === 'done').length,
+				open: openItems(items).length,
+				cannot_do: items.filter((it) => it.status === 'cannot_do').length,
+				false_done: checks.filter((c) => c.includes('marked done, but')).length,
+			};
+			if (mode === 'verify') problems.push(...checks);
+			else report.problems = [...problems, ...checks.map((c) => `[logged only] ${c}`)];
+		}
+		console.error(`PLE_CHECKLIST report ${JSON.stringify(report)}`);
+		const blocking = mode === 'verify' ? problems : problems.filter((p) => !p.startsWith('[logged only]'));
+		if (blocking.length === 0 || sendbacks >= maxSendbacks) return;
+		sendbacks += 1;
+		const content =
+			`You stopped, but the task is not finished (check ${sendbacks} of ${maxSendbacks}). ` +
+			`Fix these, keep ${CHECKLIST} up to date, and only stop when every item is done or honestly marked cannot_do:\n- ` +
+			blocking.slice(0, 25).join('\n- ');
+		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};
+	});
+}

@@ -57,6 +57,14 @@ on:
           tier, 0 (unpaced) for a paid endpoint like Anthropic.
         required: false
         default: "0"
+      checklist:
+        description: >-
+          Rung 1 of the dev ladder (pi starter only). off = unchanged starter;
+          self = the model keeps a checklist and is sent back while items are
+          open; verify = as self, and each tick is checked against the files.
+        type: choice
+        default: "off"
+        options: ["off", self, verify]
       state_mode:
         description: >-
           transcript keeps the whole conversation and caches it (run 16 showed
@@ -172,9 +180,9 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" <<'PY'
           import io, re, sys
-          steps, minutes, mode, rpm = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          steps, minutes, mode, rpm, checklist = sys.argv[1:6]
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
@@ -182,7 +190,7 @@ jobs:
           cmd = re.sub(r"^env(?:\s+\S+=\S+)+\s+", "", cmd)
           s = s[:m.start(1)] + (
               f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
-              f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} {cmd}"
+              f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} {cmd}"
           ) + s[m.end(1):]
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY
