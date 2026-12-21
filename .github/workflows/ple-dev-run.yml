@@ -33,12 +33,14 @@ on:
       config:
         description: >-
           Which submission config to run. submission.yaml is the free Google AI
-          Studio model. submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
+          Studio model. submission.nim.yaml is free NVIDIA Nemotron (needs the
+          NIM_API_KEY secret). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
         required: true
         default: submission.yaml
         type: choice
         options:
           - submission.yaml
+          - submission.nim.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
       max_steps:
@@ -180,9 +182,11 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" <<'PY'
           import io, re, sys
-          steps, minutes, mode, rpm, checklist = sys.argv[1:6]
+          steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
+          # NVIDIA NIM rejects an output limit above about 8K tokens.
+          maxout = 8192 if config == "submission.nim.yaml" else 0
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
@@ -190,7 +194,8 @@ jobs:
           cmd = re.sub(r"^env(?:\s+\S+=\S+)+\s+", "", cmd)
           s = s[:m.start(1)] + (
               f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
-              f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} {cmd}"
+              f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
+              f"PLE_MAX_OUTPUT_TOKENS={maxout} {cmd}"
           ) + s[m.end(1):]
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY
@@ -203,7 +208,7 @@ jobs:
       # tiny call here (max_tokens 1, a few cents per million) turns that into
       # a 60-second failure. Only the status code is ever printed.
       - name: Check the Anthropic key before building anything
-        if: inputs.config != 'submission.yaml'
+        if: inputs.config == 'submission.haiku.yaml' || inputs.config == 'submission.opus.yaml'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -230,13 +235,39 @@ jobs:
             exit 1
           fi
 
+      # Same idea for the free NVIDIA key: one tiny call (free tier, counts as
+      # one request) so a bad or not-yet-activated key fails in seconds. Some
+      # new keys get 403 until "Try API" is clicked once on the model page.
+      - name: Check the NIM key before building anything
+        if: inputs.config == 'submission.nim.yaml'
+        env:
+          NIM_API_KEY: ${{ secrets.NIM_API_KEY }}
+        run: |
+          if [ -z "$NIM_API_KEY" ]; then
+            echo "::error::NIM_API_KEY secret is empty or not set"; exit 1
+          fi
+          MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|^model_api: *openai-compatible/||')
+          echo "probing $MODEL"
+          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
+            https://integrate.api.nvidia.com/v1/chat/completions \
+            -H 'content-type: application/json' \
+            -H "authorization: Bearer $NIM_API_KEY" \
+            --data "{\"model\":\"$MODEL\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+          echo "preflight HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "--- response (no key is echoed) ---"
+            head -c 400 /tmp/probe.json || true
+            echo "::error::the NIM key was not accepted - fix the secret or click Try API on the model page"
+            exit 1
+          fi
+
       - name: Run the task
         working-directory: kit
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Rename this to whatever your submission.yaml expects, e.g.
           # OPENROUTER_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY.
-          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_API_KEY: ${{ inputs.config == 'submission.nim.yaml' && secrets.NIM_API_KEY || secrets.MODEL_API_KEY }}
           # A gemini/<model> entry (the Pi starter comparison) makes the kit read
           # its key from GEMINI_API_KEY. Same AI Studio key as MODEL_API_KEY.
           GEMINI_API_KEY: ${{ secrets.MODEL_API_KEY }}
