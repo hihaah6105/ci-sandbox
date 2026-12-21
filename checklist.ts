@@ -137,11 +137,42 @@ export function uncovered(items: Item[], instruction: string, max = 8): string[]
 }
 
 /** True if the tool log shows `target` was opened by a read or named in a command. */
+/**
+ * Names in a read item's target that must show up in the read log. A target can
+ * list several files ("a.xlsx, b.xlsx"), use a glob ("drawings/*.dxf") or a
+ * range ("M-PID-101..104"); each becomes the part a command would contain.
+ */
+export function targetKeys(target: string): string[] {
+	const keys: string[] = [];
+	for (const raw of (target ?? '').split(/[,;\s()]+/)) {
+		const tok = raw.trim().replace(/^[./]+/, '');
+		if (tok.length < 4 || !(/[./]/.test(tok) || /[A-Za-z]+-\d/.test(tok))) continue;
+		let key = tok.split('/').pop() ?? tok;
+		const cut = key.search(/\*|\.\./);
+		if (cut >= 0) key = key.slice(0, cut);
+		else key = key.replace(/\.[A-Za-z0-9]{2,5}$/, '');
+		// "drawings/*.dxf": nothing before the glob, so the folder is the key.
+		const dir = tok.includes('/') ? tok.slice(0, tok.lastIndexOf('/')) : '';
+		if (key.length < 3 && cut >= 0 && dir) key = dir.split('/').pop() ?? dir;
+		if (key.length >= 3) keys.push(key);
+	}
+	return keys;
+}
+
+/** Target names (from targetKeys) that no logged read or command mentions. */
+export function unreadKeys(target: string, log: string[]): string[] {
+	const keys = targetKeys(target);
+	if (!keys.length) return (target ?? '').trim() ? [target.trim()] : ['its target'];
+	const globDirs = log.flatMap((e) => [...e.matchAll(/([\w./-]+)\/\*/g)].map((m) => m[1].split('/').pop() ?? ''));
+	return keys.filter((k) => !log.some((e) => e.includes(k)) && !globDirs.some((d) => d && target.includes(d + '/')));
+}
+
+/** True when most named files of a read item were opened (70%, so one stray name does not block). */
 export function wasRead(target: string, log: string[]): boolean {
-	const t = (target ?? '').trim();
-	if (!t) return false;
-	const base = t.split('/').pop() ?? t;
-	return log.some((entry) => entry.includes(t) || (base.length >= 4 && entry.includes(base)));
+	const keys = targetKeys(target);
+	const missing = unreadKeys(target, log);
+	if (!keys.length) return missing.length === 0 || log.some((e) => e.includes((target ?? '').trim()));
+	return missing.length <= Math.floor(keys.length * 0.3);
 }
 
 /**
@@ -248,6 +279,22 @@ export interface Report {
 }
 
 export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
+	// Every mode: when a reply has no tool call (the run is about to stop), log
+	// why the provider ended it. Runs 38/39 stopped mid-sentence on Nemotron and
+	// the job log could not tell a cut-off ("length") from a parse failure.
+	pi.on('turn_end', (event) => {
+		const m = (event as {message?: any}).message;
+		if (!m || m.role !== 'assistant') return;
+		const blocks: any[] = Array.isArray(m.content) ? m.content : [];
+		if (blocks.some((b) => b.type === 'toolCall')) return;
+		const text = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
+		const thinking = blocks.filter((b) => b.type === 'thinking').map((b) => b.thinking ?? '').join('');
+		console.error(`PLE_STOP ${JSON.stringify({
+			stopReason: m.stopReason, raw: m.rawStopReason, error: m.errorMessage,
+			output: m.usage?.output, text_chars: text.length, thinking_chars: thinking.length,
+			text_tail: text.slice(-160), thinking_tail: thinking.slice(-300),
+		})}`);
+	});
 	const mode = (env.PLE_CHECKLIST ?? 'off') as Mode;
 	if (mode !== 'self' && mode !== 'verify') return;
 	const maxSendbacks = Number(env.PLE_CHECKLIST_SENDBACKS ?? 3);
@@ -300,7 +347,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 				if ((it.evidence ?? '').trim().length < 15) out.push(`${it.id}: cannot_do needs a real reason in evidence.`);
 			} else if (it.status === 'done') {
 				if (it.kind === 'read') {
-					if (!wasRead(it.target ?? '', log)) out.push(`${it.id}: marked done, but ${it.target || 'its target'} was never opened.`);
+					if (!wasRead(it.target ?? '', log)) out.push(`${it.id}: marked done, but these were never opened: ${unreadKeys(it.target ?? '', log).slice(0, 8).join(', ')}.`);
 				} else files.push(it);
 			}
 		}
