@@ -1,0 +1,12 @@
+# Dev comparison only, never a submission (Nemotron is not one of the 11
+# allowed Stage 2 models). FREE: NVIDIA NIM hosted API, about 40 requests a
+# minute. The kit forwards MODEL_API_KEY, which the workflow fills from the
+# NIM_API_KEY secret for this config. NVIDIA may keep and use the prompts.
+name: pi-starter-nim
+model_api: openai-compatible/nvidia/nemotron-3.5-super-vl-120b-a12b
+model_base_url: https://integrate.api.nvidia.com/v1
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py

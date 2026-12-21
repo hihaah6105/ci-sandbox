@@ -39,6 +39,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import pacer
@@ -63,6 +64,10 @@ COMPAT = {
 }
 # A model pi's catalog does not know gets these limits; tune them for yours.
 UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
+# Dev: some hosted endpoints (NVIDIA NIM) reject an output limit above
+# about 8K, so the dev workflow can lower it with PLE_MAX_OUTPUT_TOKENS.
+if int(os.environ.get("PLE_MAX_OUTPUT_TOKENS") or 0) > 0:
+  UNKNOWN_MODEL["maxTokens"] = int(os.environ["PLE_MAX_OUTPUT_TOKENS"])
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"
@@ -271,6 +276,15 @@ async def solve(session: taskbridge.Session) -> str:
         os.environ["PLE_GEMINI_UPSTREAM"] = upstream
         pace = await pacer.Pacer(upstream, rpm).__aenter__()
         os.environ["GOOGLE_GEMINI_BASE_URL"] = pace.url
+      # Dev-only change: honour the workflow's agent_minutes cap. The kit
+      # allows 6 hours per task, which on a paid model is a cost risk (run 37
+      # ran past the 30 minutes we intended). Pi is stopped 90 s before the
+      # earlier of the two deadlines; files it already wrote are still graded.
+      cap_min = float(os.environ.get("PLE_AGENT_TIMEOUT_MINUTES") or 0)
+      if cap_min > 0:
+        cap = time.monotonic() + cap_min * 60
+        session.deadline = cap if session.deadline is None else min(session.deadline, cap)
+        await session.log(f"dev: agent time capped at {cap_min:g} min")
       name, model = await asyncio.to_thread(
           configure, agent_dir, relay, session, env
       )
