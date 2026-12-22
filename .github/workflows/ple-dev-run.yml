@@ -34,7 +34,7 @@ on:
         description: >-
           Which submission config to run. submission.yaml is the free Google AI
           Studio model. submission.nim.yaml (Nemotron) and
-          submission.nim-gptoss.yaml (gpt-oss-120b) are free on NVIDIA (need the
+          submission.nim-glm.yaml (GLM-5.2) are free on NVIDIA (need the
           NIM_API_KEY secret). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
         required: true
         default: submission.yaml
@@ -42,7 +42,7 @@ on:
         options:
           - submission.yaml
           - submission.nim.yaml
-          - submission.nim-gptoss.yaml
+          - submission.nim-glm.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
       max_steps:
