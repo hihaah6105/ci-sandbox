@@ -68,6 +68,10 @@ UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
 # about 8K, so the dev workflow can lower it with PLE_MAX_OUTPUT_TOKENS.
 if int(os.environ.get("PLE_MAX_OUTPUT_TOKENS") or 0) > 0:
   UNKNOWN_MODEL["maxTokens"] = int(os.environ["PLE_MAX_OUTPUT_TOKENS"])
+# Dev: a self-hosted server (modal_gemma/ple_gemma.py) has a smaller context than
+# 128K; Pi must compact before it, not get an error from the server.
+if int(os.environ.get("PLE_CONTEXT_WINDOW") or 0) > 0:
+  UNKNOWN_MODEL["contextWindow"] = int(os.environ["PLE_CONTEXT_WINDOW"])
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"

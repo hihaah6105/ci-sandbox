@@ -30,12 +30,19 @@ on:
         description: 'Branch or tag of google-research/ple to use'
         required: true
         default: 'main'
+      judge:
+        description: 'Judge model for memo (rubric) tasks. Keep gemini-3.5-flash-lite so runs compare; use 3.1 only when the 3.5 daily quota is spent, and label that score.'
+        type: choice
+        default: gemini-3.5-flash-lite
+        options: [gemini-3.5-flash-lite, gemini-3.1-flash-lite]
       config:
         description: >-
           Which submission config to run. submission.yaml is the free Google AI
           Studio model. submission.nim.yaml (Nemotron) and
           submission.nim-kimi.yaml (Kimi K3.1 Pro) and submission.nim-glm53.yaml (GLM-5.3 Flash) are free on NVIDIA (need the
-          NIM_API_KEY secret). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
+          NIM_API_KEY secret). submission.modal-gemma.yaml (Gemma 4 26B, an allowed
+          model) runs on your Modal account's free credit (needs MODAL_GEMMA_URL and
+          MODAL_GEMMA_KEY). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
         required: true
         default: submission.yaml
         type: choice
@@ -45,6 +52,7 @@ on:
           - submission.nim.yaml
           - submission.nim-kimi.yaml
           - submission.nim-glm53.yaml
+          - submission.modal-gemma.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
       max_steps:
@@ -186,6 +194,8 @@ jobs:
             hf-ple-
 
       - name: Choose the model config
+        env:
+          MODAL_GEMMA_URL: ${{ secrets.MODAL_GEMMA_URL }}
         run: |
           cd "$GITHUB_WORKSPACE/entry"
           if [ "${{ inputs.config }}" != "submission.yaml" ]; then
@@ -205,6 +215,9 @@ jobs:
           # GLM-5.3 Flash spent all 8192 output tokens on thinking (run 46);
           # it gets the 16384 default. Other NIM models keep the 8K cap.
           maxout = 8192 if config.startswith("submission.nim") and "glm53" not in config else 0
+          # Self-hosted Gemma (modal_gemma/ple_gemma.py) has a 98,304-token server
+          # context; Pi must compact before that, leaving room for a 16K reply.
+          ctxwin = 80000 if "modal" in config else 0
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
@@ -213,8 +226,17 @@ jobs:
           s = s[:m.start(1)] + (
               f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
               f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
-              f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} {cmd}"
+              f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} "
+              f"PLE_CONTEXT_WINDOW={ctxwin} {cmd}"
           ) + s[m.end(1):]
+          if "modal" in config:
+            import os
+            url = os.environ.get("MODAL_GEMMA_URL", "").strip().rstrip("/")
+            if not url.startswith("https://"):
+              sys.exit("::error::MODAL_GEMMA_URL secret is missing or not an https address")
+            if not url.endswith("/v1"):
+              url += "/v1"
+            s = re.sub(r"^model_base_url:.*$", "model_base_url: " + url, s, flags=re.M)
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY
           echo "--- active submission.yaml ---"
@@ -259,13 +281,36 @@ jobs:
           echo "::error::$MODEL endpoint busy or unreachable after 3 tries (last HTTP $code) - the key is probably fine; try later or another model"
           exit 1
 
+      # Modal starts the GPU on the first request and loads a 17 GB model
+      # (a few minutes). Wake it here, so the task's first call does not time
+      # out, and turn a bad key or address into a quick failure.
+      - name: Wake the Modal Gemma server
+        if: inputs.config == 'submission.modal-gemma.yaml'
+        env:
+          MODAL_GEMMA_KEY: ${{ secrets.MODAL_GEMMA_KEY }}
+        run: |
+          BASE=$(grep -E '^model_base_url:' entry/submission.yaml | sed 's|^model_base_url: *||')
+          for try in $(seq 1 12); do
+            code=$(curl -sS -m 300 -o /tmp/probe.json -w '%{http_code}' "$BASE/chat/completions" \
+              -H 'content-type: application/json' -H "authorization: Bearer $MODAL_GEMMA_KEY" \
+              --data '{"model":"gemma-4-26b","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}') || code=000
+            echo "wake try $try: HTTP $code"
+            case "$code" in
+              200) exit 0 ;;
+              401|403) echo "::error::the Modal server refused the key - MODAL_GEMMA_KEY must equal LLAMA_API_KEY in the Modal secret ple-gemma"; exit 1 ;;
+              404) echo "::error::no server at MODAL_GEMMA_URL - run modal deploy and copy the address it prints"; exit 1 ;;
+              *) sleep 30 ;;
+            esac
+          done
+          echo "::error::the Modal server did not answer in about 20 minutes"; exit 1
+
       - name: Run the task
         working-directory: kit
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Rename this to whatever your submission.yaml expects, e.g.
           # OPENROUTER_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY.
-          MODEL_API_KEY: ${{ startsWith(inputs.config, 'submission.nim') && secrets.NIM_API_KEY || secrets.MODEL_API_KEY }}
+          MODEL_API_KEY: ${{ startsWith(inputs.config, 'submission.nim') && secrets.NIM_API_KEY || (inputs.config == 'submission.modal-gemma.yaml' && secrets.MODAL_GEMMA_KEY || secrets.MODEL_API_KEY) }}
           # A gemini/<model> entry (the Pi starter comparison) makes the kit read
           # its key from GEMINI_API_KEY. Same AI Studio key as MODEL_API_KEY.
           GEMINI_API_KEY: ${{ secrets.MODEL_API_KEY }}
@@ -275,7 +320,7 @@ jobs:
           # would otherwise default the judge to the submission's own model.
           JUDGE_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           JUDGE_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          JUDGE_MODEL: gemini-3.5-flash-lite
+          JUDGE_MODEL: ${{ inputs.judge || 'gemini-3.5-flash-lite' }}
           PLE_AGENT_TIMEOUT_MINUTES: ${{ inputs.agent_minutes }}
           PLE_MAX_STEPS: ${{ inputs.max_steps }}
         run: |

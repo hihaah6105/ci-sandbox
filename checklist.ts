@@ -281,8 +281,16 @@ for it in req["items"]:
             have = nums(text)
             if not any(any(abs(h - w) <= max(1e-9, 1e-3 * abs(w)) for h in have) for w in want):
                 res[iid] = "none of the numbers in its evidence (%s) appear in %s" % (ev[:80], target)
-        elif len(ev) >= 3 and ev.lower()[:60] not in low:
-            res[iid] = "its evidence text does not appear in %s" % target
+        # Rung 2.1 (run 50): prose evidence is a description, not a quote, so it
+        # is not matched against the file. Matching it made the agent shrink a
+        # full submission to a skeleton.
+sizes = {}
+for it in req["items"]:
+    t = (it.get("target") or "").strip().split("::")[0]
+    p = resolve(t) if t else None
+    if p and os.path.isfile(p):
+        sizes[t] = os.stat(p).st_size
+res["__sizes"] = sizes
 print(json.dumps(res))
 `;
 
@@ -324,6 +332,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	let reminded = false;
 	let instruction = '';
 	let sendbacks = 0;
+	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
 	const log: string[] = [];
@@ -396,7 +405,18 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			).catch((e) => `ERR ${e}`);
 			try {
 				const res = JSON.parse(raw.trim().split('\n').pop() ?? '{}') as Record<string, string>;
+				const sizes = (res['__sizes'] ?? {}) as unknown as Record<string, number>;
+				delete res['__sizes'];
 				for (const [id, problem] of Object.entries(res)) out.push(`${id}: marked done, but ${problem}.`);
+				// Rung 2.1: warn when a deliverable shrinks to under half its largest size.
+				for (const [t, size] of Object.entries(sizes)) {
+					const big = maxSizes.get(t) ?? 0;
+					if (big > 0 && size < big / 2) {
+						out.push(`${t}: shrank from ${big} to ${size} bytes. Do not cut deliverable content to pass a check; restore the fuller version.`);
+						console.error(`PLE_CHECKLIST shrink ${JSON.stringify({target: t, from: big, to: size})}`);
+					}
+					if (size > big) maxSizes.set(t, size);
+				}
 			} catch {
 				console.error(`PLE_CHECKLIST checker unavailable: ${raw.slice(0, 200)}`);
 			}
@@ -452,6 +472,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			`You stopped, but the task is not finished (check ${sendbacks} of ${maxSendbacks}). ` +
 			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
 			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
+			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
 			`${blocking.length} problem(s), the first ${listed.length}:\n- ` +
 			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};

@@ -20,6 +20,15 @@
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 
 const OVERFLOW = /context.{0,20}(length|window|overflow)|too many tokens|prompt is too long|maximum context/i;
+// Run 50 (lv, spillway): the free daily request quota ran out and resume spent
+// all 6 tries on 429s that could not clear for ~19 hours. A per-day quota error,
+// or any retry delay over 10 minutes, ends resuming at once.
+const DAILY = /PerDay|per day limit|requests per day/i;
+export function quotaStop(error: string): boolean {
+	if (DAILY.test(error)) return true;
+	const m = error.match(/retryDelay[\\"\s:]*(\d+)s/);
+	return m ? Number(m[1]) > 600 : false;
+}
 
 export function registerResume(pi: ExtensionAPI, env: Record<string, string | undefined> = process.env) {
 	if ((env.PLE_RESUME ?? 'on') === 'off') return;
@@ -35,6 +44,10 @@ export function registerResume(pi: ExtensionAPI, env: Record<string, string | un
 
 	pi.on('agent_before_settle', async (event) => {
 		if (event.outcome !== 'error' || !lastError) return;
+		if (quotaStop(lastError)) {
+			console.error(`PLE_RESUME quota_stop ${JSON.stringify({used, max, error: lastError.slice(0, 200)})}`);
+			return;
+		}
 		if (OVERFLOW.test(lastError) || used >= max) {
 			console.error(`PLE_RESUME gave_up ${JSON.stringify({used, max, error: lastError.slice(0, 200)})}`);
 			return;

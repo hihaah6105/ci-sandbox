@@ -1,0 +1,14 @@
+# Dev only, never a submission: official artifacts must declare the
+# google-cloud/<id> model. Gemma 4 26B IS one of the 11 allowed models, so this
+# is our first dev test on an allowed model family.
+# Served by modal_gemma/ple_gemma.py (llama.cpp, 4-bit GGUF, one L4 GPU, Modal's
+# free $30/month credit). The workflow replaces the base URL below with the
+# MODAL_GEMMA_URL secret and sends the MODAL_GEMMA_KEY secret as MODEL_API_KEY.
+name: pi-starter-modal-gemma
+model_api: openai-compatible/gemma-4-26b
+model_base_url: https://set-by-workflow.invalid/v1
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
