@@ -227,6 +227,27 @@ def nums(s):
         try: out.append(float(m.replace(",", "")))
         except ValueError: pass
     return out
+def thin_reason(path, text):
+    low = path.lower()
+    if low.endswith((".csv", ".tsv")):
+        rows = [r for r in text.splitlines() if r.strip(" ,\t")]
+        if len(rows) < 2:
+            return "has a header but no data rows"
+    elif low.endswith(".json"):
+        try:
+            data = json.loads(text)
+        except Exception:
+            return None
+        def filled(x):
+            if isinstance(x, dict): return any(filled(v) for v in x.values())
+            if isinstance(x, list): return any(filled(v) for v in x)
+            return x not in (None, "", 0, 0.0, False)
+        if not filled(data):
+            return "holds only empty or zero values"
+    elif low.endswith((".md", ".txt")):
+        if len(text.strip()) < 300:
+            return "is under 300 characters, too short to be the finished write-up"
+    return None
 def resolve(target):
     # Relative targets: try the working directory, then any folder below it
     # whose path ends with the target (the task folder is often one level down).
@@ -267,6 +288,11 @@ for it in req["items"]:
         m = PLACE.search(text)
         if m:
             res[iid] = "target file %s still contains placeholder text '%s'" % (target, m.group(0)); continue
+        # Rung 2.3 (run 51): header-only tables, empty JSON and one-line
+        # write-ups passed as done.
+        thin = thin_reason(path, text)
+        if thin:
+            res[iid] = "target file %s %s" % (target, thin); continue
         where = (it.get("where") or "").strip().lower()
         if where and text and where not in low:
             res[iid] = "'%s' was not found in %s" % (it.get("where"), target); continue
