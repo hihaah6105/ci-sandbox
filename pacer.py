@@ -52,26 +52,29 @@ def _forward(url: str, method: str, headers: dict[str, str], body: bytes):
     return e.code, list(e.headers.items()), e.read()
 
 
-def truncated_sse(head: list[tuple[str, str]], body: bytes) -> bool:
-  """True when a streamed (SSE) reply was cut off mid-event.
+def sse_state(head: list[tuple[str, str]], body: bytes) -> str:
+  """'ok', 'repairable' or 'cut' for a streamed (SSE) reply; 'ok' if not SSE.
 
-  Runs 42 and 44: Pi stopped on "Incomplete JSON segment at the end", the
-  Google SDK's error for a stream whose last event is not whole JSON. Every
-  `data:` line of a complete stream parses as JSON.
+  Runs 42, 44 and 47: Pi stopped on "Incomplete JSON segment at the end".
+  The Google SDK throws that when the stream ends with text after the last
+  blank-line delimiter (@google/genai processStreamResponse). Run 47 showed
+  the cut-offs passing a whole-JSON check, so the usual case is a final event
+  that is whole JSON but lacks its closing blank line: 'repairable'. A final
+  event that is not whole JSON is 'cut' and the request is sent again.
   """
   ctype = next((v for k, v in head if k.lower() == "content-type"), "")
   if "event-stream" not in ctype:
-    return False
-  text = body.decode("utf8", "replace").replace("\r\n", "\n")
+    return "ok"
+  text = body.decode("utf8", "replace").replace("\r\n", "\n").replace("\r", "\n")
   datas = [ln[5:].strip() for ln in text.split("\n") if ln.startswith("data:")]
   if not datas:
-    return True
+    return "cut"
   for d in datas:
     try:
       json.loads(d)
     except ValueError:
-      return True
-  return False
+      return "cut"
+  return "ok" if text.endswith("\n\n") else "repairable"
 
 
 class Pacer:
@@ -124,7 +127,11 @@ class Pacer:
         await self._slot()
         status, rhead, rbody = await asyncio.to_thread(
             _forward, url, method, fwd, body)
-        if status == 200 and cuts < MAX_CUT_RETRIES and truncated_sse(rhead, rbody):
+        state = sse_state(rhead, rbody) if status == 200 else "ok"
+        if state == "repairable":
+          _log(f"PLE_PACER stream ended without its closing blank line ({len(rbody)} bytes); added it")
+          rbody = rbody.rstrip(b"\r\n") + b"\r\n\r\n"
+        elif state == "cut" and cuts < MAX_CUT_RETRIES:
           cuts += 1
           _log(f"PLE_PACER cut-off stream ({len(rbody)} bytes); resending ({cuts}/{MAX_CUT_RETRIES})")
           continue
