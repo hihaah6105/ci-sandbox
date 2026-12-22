@@ -45,7 +45,7 @@ Working method (checklist):
 1. Before any other work, read the instruction and write ${CHECKLIST} as JSON: {"items": [...]}. Make one item for each thing the task asks for: every deliverable file to write, every input file or source to read, every value to compute, and every question to answer. Each item has these fields:
    - id: "C1", "C2", ...
    - kind: "read", "compute", "write" or "answer"
-   - quote: the exact words of the instruction that ask for it, copied word for word
+   - quote: for write, compute and answer items, the exact words of the instruction that ask for it, copied word for word; for read items it may be empty
    - target: the file path to read, or the deliverable path the result goes into
    - where: optional sheet, section or column name in the target
    - status: "open", "done" or "cannot_do"
@@ -53,7 +53,8 @@ Working method (checklist):
 2. Update the checklist as you work. Set an item to done only when the result is really in the deliverable. Add items when you find more work. Never delete or reword items.
 3. If something truly cannot be done, mark it cannot_do and give the reason. An honest cannot_do is better than a done that is not true.
 4. Keep a short read index in ${NOTES_DIR}/notes.md: for each file you read, its path, the pages or sheets, and the key facts and numbers you took from it. Check it before reading a file again.
-5. When you stop, the checklist is checked, and you are sent back if items are still open.${verify}`;
+5. A reply with no tool call ends the run. While any item is open, every reply must call a tool; never announce a next step without doing it in the same reply.
+6. When you stop, the checklist is checked, and you are sent back if items are still open.${verify}`;
 }
 
 export function normalize(s: string): string {
@@ -98,13 +99,31 @@ export function openItems(items: Item[]): Item[] {
 	return items.filter((it) => it.status !== 'done' && it.status !== 'cannot_do');
 }
 
-export function quoteProblems(items: Item[], instruction: string): string[] {
+/** Share of the quote's 4-word runs found in the instruction (1 for very short quotes found whole). */
+export function quoteMatch(quote: string, instruction: string): number {
+	const q = normalize(quote);
 	const text = normalize(instruction);
+	if (text.includes(q)) return 1;
+	const w = q.split(' ');
+	if (w.length < 6) return 0;
+	let hit = 0;
+	for (let i = 0; i + 4 <= w.length; i++) if (text.includes(w.slice(i, i + 4).join(' '))) hit++;
+	return hit / (w.length - 3);
+}
+
+/**
+ * Write, compute and answer items must quote the instruction (60% of 4-word
+ * runs, so a dropped comma or word does not fail it). Read items are the
+ * model's own plan, so run 39 showed they rarely have an instruction quote:
+ * they are checked against the tool log instead.
+ */
+export function quoteProblems(items: Item[], instruction: string): string[] {
 	const out: string[] = [];
 	for (const it of items) {
+		if (it.kind === 'read') continue;
 		const q = normalize(it.quote ?? '');
 		if (q.length < 3) out.push(`${it.id}: has no quote from the instruction.`);
-		else if (!text.includes(q)) out.push(`${it.id}: its quote is not in the instruction word for word; copy the exact words.`);
+		else if (quoteMatch(q, instruction) < 0.6) out.push(`${it.id}: its quote is not in the instruction; copy the exact words.`);
 	}
 	return out;
 }
@@ -298,6 +317,11 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const mode = (env.PLE_CHECKLIST ?? 'off') as Mode;
 	if (mode !== 'self' && mode !== 'verify') return;
 	const maxSendbacks = Number(env.PLE_CHECKLIST_SENDBACKS ?? 3);
+	// Run 40 worked 77 steps without ever writing a valid checklist, so the stop
+	// check had nothing to check. One reminder after this many replies.
+	const remindAt = Number(env.PLE_CHECKLIST_REMIND_AT ?? 12);
+	let turns = 0;
+	let reminded = false;
 	let instruction = '';
 	let sendbacks = 0;
 	let frozen: Map<string, string> | undefined;
@@ -337,6 +361,19 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 				console.error(`PLE_CHECKLIST frozen ${JSON.stringify({items: frozen.size})}`);
 			}
 		}
+	});
+
+	pi.on('turn_end', () => {
+		turns += 1;
+		if (frozen || reminded || turns < remindAt) return;
+		reminded = true;
+		console.error(`PLE_CHECKLIST reminder ${JSON.stringify({turns})}`);
+		return {
+			entries: [{
+				type: 'custom_message', customType: 'ple-checklist', display: true,
+				content: `Reminder: there is still no valid checklist at ${CHECKLIST}. Write it now as {"items": [...]} (see the working method), then continue the task.`,
+			}],
+		};
 	});
 
 	const verifyItems = async (items: Item[]): Promise<string[]> => {
@@ -403,10 +440,20 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const blocking = mode === 'verify' ? problems : problems.filter((p) => !p.startsWith('[logged only]'));
 		if (blocking.length === 0 || sendbacks >= maxSendbacks) return;
 		sendbacks += 1;
+		// Runs 38/39: models answered long send-backs with text only. Lead with
+		// one concrete next action and keep the list short.
+		const firstOpen = parsed.items ? openItems(parsed.items)[0] : undefined;
+		const next = firstOpen
+			? `${firstOpen.id} (${firstOpen.kind ?? 'item'}${firstOpen.target ? `: ${firstOpen.target}` : ''})`
+			: `the first problem below`;
+		const rank = (p: string) => (p.includes('still open') ? 1 : p.includes('marked done, but') ? 0 : p.includes('quote') ? 3 : 2);
+		const listed = [...blocking].sort((a, b) => rank(a) - rank(b)).slice(0, 8);
 		const content =
 			`You stopped, but the task is not finished (check ${sendbacks} of ${maxSendbacks}). ` +
-			`Fix these, keep ${CHECKLIST} up to date, and only stop when every item is done or honestly marked cannot_do:\n- ` +
-			blocking.slice(0, 25).join('\n- ');
+			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
+			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
+			`${blocking.length} problem(s), the first ${listed.length}:\n- ` +
+			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};
 	});
 }
