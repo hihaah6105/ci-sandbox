@@ -41,6 +41,7 @@ on:
         type: choice
         options:
           - submission.yaml
+          - submission.gemini31lite.yaml
           - submission.nim.yaml
           - submission.nim-kimi.yaml
           - submission.nim-glm53.yaml

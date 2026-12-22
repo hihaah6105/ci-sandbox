@@ -1,0 +1,12 @@
+# Dev comparison: the unchanged official Pi starter plus our dev rungs, on
+# gemini-3.1-flash-lite through Google AI Studio (same GEMINI_API_KEY route as
+# submission.yaml). gemini-3.1-flash-lite is NOT an allowed model; it is here because its free quota (15 RPM, 500 RPD) is separate from 3.5 Flash-Lite, and every other free Gemini text model allows only 20 requests a day (AI Studio, 2026-12-22). These
+# are still local dev runs: official artifacts must come from eval/run.py with
+# the declared google-cloud/<id> model.
+name: pi-starter-gemini31lite
+model_api: gemini/gemini-3.1-flash-lite
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
