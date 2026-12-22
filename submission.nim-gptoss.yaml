@@ -1,0 +1,14 @@
+# Dev comparison, FREE: gpt-oss-120b on NVIDIA's hosted API (about 40 requests
+# a minute). gpt-oss-120b is one of the 11 models allowed in Stage 2 (there as
+# google-cloud/gpt-oss-120b), so results here say more about the real thing
+# than Nemotron's. The kit forwards MODEL_API_KEY, which the workflow fills
+# from the NIM_API_KEY secret for every submission.nim*.yaml config. NVIDIA
+# may keep and use the prompts.
+name: pi-starter-nim-gptoss
+model_api: openai-compatible/openai/gpt-oss-120b
+model_base_url: https://integrate.api.nvidia.com/v1
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
