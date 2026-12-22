@@ -202,7 +202,9 @@ jobs:
           steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
           inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
           # NVIDIA NIM rejects an output limit above about 8K tokens.
-          maxout = 8192 if config.startswith("submission.nim") else 0
+          # GLM-5.3 Flash spent all 8192 output tokens on thinking (run 46);
+          # it gets the 16384 default. Other NIM models keep the 8K cap.
+          maxout = 8192 if config.startswith("submission.nim") and "glm53" not in config else 0
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
