@@ -1,0 +1,45 @@
+// Rung 1.2: resume after a cut-off reply.
+//
+// Run 42 (Gemini 3.5 Flash-Lite, official starter, 3 tasks) ended all three
+// tasks on the same error, "Incomplete JSON segment at the end", raised by the
+// Google SDK when a streamed reply is cut off mid-way. Pi's own auto-retry does
+// not treat that text as transient, so the run simply stopped: after 1, 7 and
+// 10 minutes of a 60-minute budget, with nothing written.
+//
+// This handler gives the agent a few more chances after a failed reply. It does
+// not touch the task, the tools or the prompt. It only says the last reply was
+// lost and asks the model to carry on. Context-overflow errors are left alone,
+// because Pi handles those by compacting.
+//
+// PLE_RESUME=off turns it off. PLE_RESUME_MAX sets how many resumes (default 3).
+import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+
+const OVERFLOW = /context.{0,20}(length|window|overflow)|too many tokens|prompt is too long|maximum context/i;
+
+export function registerResume(pi: ExtensionAPI, env: Record<string, string | undefined> = process.env) {
+	if ((env.PLE_RESUME ?? 'on') === 'off') return;
+	const max = Number(env.PLE_RESUME_MAX ?? 3);
+	const waitMs = Number(env.PLE_RESUME_WAIT_MS ?? 5000);
+	let used = 0;
+	let lastError = '';
+
+	pi.on('turn_end', (event) => {
+		const m = (event as {message?: any}).message;
+		if (m?.role === 'assistant') lastError = m.stopReason === 'error' ? String(m.errorMessage ?? 'unknown error') : '';
+	});
+
+	pi.on('agent_before_settle', async (event) => {
+		if (event.outcome !== 'error' || !lastError) return;
+		if (OVERFLOW.test(lastError) || used >= max) {
+			console.error(`PLE_RESUME gave_up ${JSON.stringify({used, max, error: lastError.slice(0, 200)})}`);
+			return;
+		}
+		used += 1;
+		console.error(`PLE_RESUME ${JSON.stringify({attempt: used, max, error: lastError.slice(0, 200)})}`);
+		await new Promise((r) => setTimeout(r, waitMs));
+		const content =
+			`Your last reply was cut off by a connection error and was lost (resume ${used} of ${max}). ` +
+			`Nothing from it was saved. Continue the task from where you were: your next reply must call a tool.`;
+		return {entries: [{type: 'custom_message', customType: 'ple-resume', content, display: true}], continue: true};
+	});
+}

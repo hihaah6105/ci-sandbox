@@ -1,0 +1,15 @@
+# Dev comparison only, never a submission (not one of the 11 allowed models).
+# FREE: Kimi K3.1 Pro on NVIDIA's hosted API (about 40 requests a minute),
+# used as the second model family for cross-model checks of harness changes.
+# gpt-oss-120b and GLM-5.2 were retired from NVIDIA's API (runs 41 and 43:
+# HTTP 410 Gone); the live list at /v1/models on 2026-12-22 has none of the
+# 11 allowed models. The kit forwards MODEL_API_KEY, which the workflow fills
+# from the NIM_API_KEY secret for every submission.nim*.yaml config.
+name: pi-starter-nim-kimi
+model_api: openai-compatible/moonshotai/kimi-k3.1-pro
+model_base_url: https://integrate.api.nvidia.com/v1
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py

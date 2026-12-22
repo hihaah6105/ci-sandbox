@@ -29,6 +29,8 @@ import http from 'node:http';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {registerChecklist} from './checklist.ts';
+import {registerInventory} from './inventory.ts';
+import {registerResume} from './resume.ts';
 
 const RELAY = process.env.TASK_RELAY_URL ?? "";
 const WORKDIR = process.env.TASK_WORKDIR ?? "/";
@@ -197,5 +199,7 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 	});
 
 	// Dev ladder rung 1 (off unless PLE_CHECKLIST is self or verify).
+	registerInventory(pi, relay, WORKDIR);
 	registerChecklist(pi, relay, WORKDIR);
+	registerResume(pi);
 }

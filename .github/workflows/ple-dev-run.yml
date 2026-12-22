@@ -34,7 +34,7 @@ on:
         description: >-
           Which submission config to run. submission.yaml is the free Google AI
           Studio model. submission.nim.yaml (Nemotron) and
-          submission.nim-glm.yaml (GLM-5.2) are free on NVIDIA (need the
+          submission.nim-kimi.yaml (Kimi K3.1 Pro) are free on NVIDIA (need the
           NIM_API_KEY secret). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
         required: true
         default: submission.yaml
@@ -42,7 +42,7 @@ on:
         options:
           - submission.yaml
           - submission.nim.yaml
-          - submission.nim-glm.yaml
+          - submission.nim-kimi.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
       max_steps:
@@ -69,6 +69,17 @@ on:
         type: choice
         default: "off"
         options: ["off", self, verify]
+      inventory:
+        description: >-
+          Rung 2 of the dev ladder (pi starter only). on = before the model
+          starts, convert every project file to text in the task container and
+          add a file inventory (scans, older revisions, sizes) to the prompt.
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
       state_mode:
         description: >-
           transcript keeps the whole conversation and caches it (run 16 showed
@@ -184,9 +195,10 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" <<'PY'
           import io, re, sys
           steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
+          inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
           # NVIDIA NIM rejects an output limit above about 8K tokens.
           maxout = 8192 if config.startswith("submission.nim") else 0
           p = "submission.yaml"
@@ -197,7 +209,7 @@ jobs:
           s = s[:m.start(1)] + (
               f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
               f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
-              f"PLE_MAX_OUTPUT_TOKENS={maxout} {cmd}"
+              f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} {cmd}"
           ) + s[m.end(1):]
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY
@@ -331,7 +343,7 @@ jobs:
           # found (PLE_CHECKLIST). These go to the agent's stderr, which is only
           # in the artifact zip otherwise. Run 39 needed a manual download.
           echo "===== stop reasons and checklist reports ====="
-          grep -h -E "PLE_STOP|PLE_CHECKLIST|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
+          grep -h -E "PLE_STOP|PLE_CHECKLIST|PLE_INVENTORY|PLE_RESUME|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
           echo
           # The evaluator already records every tool call in trajectory.json.
           # Summarise it rather than dumping 220 KB of JSON into the log.
