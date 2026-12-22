@@ -17,6 +17,7 @@ alter what Pi sends or receives.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 import time
@@ -26,6 +27,7 @@ import urllib.request
 _HOP = {"connection", "keep-alive", "transfer-encoding", "content-length",
         "host", "proxy-connection", "upgrade", "te", "trailer"}
 MAX_WAITS = 12
+MAX_CUT_RETRIES = 3
 
 
 def _log(msg: str) -> None:
@@ -48,6 +50,28 @@ def _forward(url: str, method: str, headers: dict[str, str], body: bytes):
       return r.status, list(r.headers.items()), r.read()
   except urllib.error.HTTPError as e:
     return e.code, list(e.headers.items()), e.read()
+
+
+def truncated_sse(head: list[tuple[str, str]], body: bytes) -> bool:
+  """True when a streamed (SSE) reply was cut off mid-event.
+
+  Runs 42 and 44: Pi stopped on "Incomplete JSON segment at the end", the
+  Google SDK's error for a stream whose last event is not whole JSON. Every
+  `data:` line of a complete stream parses as JSON.
+  """
+  ctype = next((v for k, v in head if k.lower() == "content-type"), "")
+  if "event-stream" not in ctype:
+    return False
+  text = body.decode("utf8", "replace").replace("\r\n", "\n")
+  datas = [ln[5:].strip() for ln in text.split("\n") if ln.startswith("data:")]
+  if not datas:
+    return True
+  for d in datas:
+    try:
+      json.loads(d)
+    except ValueError:
+      return True
+  return False
 
 
 class Pacer:
@@ -95,11 +119,16 @@ class Pacer:
       body = await reader.readexactly(n) if n else b""
       fwd = {k: v for k, v in headers.items() if k.lower() not in _HOP}
       url = self.upstream + target
-      for attempt in range(MAX_WAITS + 1):
+      cuts = 0
+      for attempt in range(MAX_WAITS + MAX_CUT_RETRIES + 1):
         await self._slot()
         status, rhead, rbody = await asyncio.to_thread(
             _forward, url, method, fwd, body)
-        if status not in (429, 503) or attempt == MAX_WAITS:
+        if status == 200 and cuts < MAX_CUT_RETRIES and truncated_sse(rhead, rbody):
+          cuts += 1
+          _log(f"PLE_PACER cut-off stream ({len(rbody)} bytes); resending ({cuts}/{MAX_CUT_RETRIES})")
+          continue
+        if status not in (429, 503) or attempt >= MAX_WAITS:
           break
         if status == 429 and b"PerDay" in rbody:
           _log("daily quota exhausted; passing the 429 through")
