@@ -11,14 +11,19 @@
 // lost and asks the model to carry on. Context-overflow errors are left alone,
 // because Pi handles those by compacting.
 //
-// PLE_RESUME=off turns it off. PLE_RESUME_MAX sets how many resumes (default 3).
+// PLE_RESUME=off turns it off. PLE_RESUME_MAX sets how many resumes (default 6).
+//
+// Run 44 (cooling task): 4 cut-offs in 15 minutes, each one right after the
+// model said it would write one big script holding all deliverables. Likely,
+// not proven: long tool-call arguments are what get cut. So the resume note
+// asks for smaller writes.
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 
 const OVERFLOW = /context.{0,20}(length|window|overflow)|too many tokens|prompt is too long|maximum context/i;
 
 export function registerResume(pi: ExtensionAPI, env: Record<string, string | undefined> = process.env) {
 	if ((env.PLE_RESUME ?? 'on') === 'off') return;
-	const max = Number(env.PLE_RESUME_MAX ?? 3);
+	const max = Number(env.PLE_RESUME_MAX ?? 6);
 	const waitMs = Number(env.PLE_RESUME_WAIT_MS ?? 5000);
 	let used = 0;
 	let lastError = '';
@@ -39,7 +44,9 @@ export function registerResume(pi: ExtensionAPI, env: Record<string, string | un
 		await new Promise((r) => setTimeout(r, waitMs));
 		const content =
 			`Your last reply was cut off by a connection error and was lost (resume ${used} of ${max}). ` +
-			`Nothing from it was saved. Continue the task from where you were: your next reply must call a tool.`;
+			`Nothing from it was saved. Long replies are the ones that get cut, so keep each tool call short: ` +
+			`write big scripts or documents in several smaller files or appends (under about 150 lines each), ` +
+			`and save finished deliverables as soon as each one is ready. Continue the task from where you were: your next reply must call a tool.`;
 		return {entries: [{type: 'custom_message', customType: 'ple-resume', content, display: true}], continue: true};
 	});
 }

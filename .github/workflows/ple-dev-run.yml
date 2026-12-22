@@ -34,7 +34,7 @@ on:
         description: >-
           Which submission config to run. submission.yaml is the free Google AI
           Studio model. submission.nim.yaml (Nemotron) and
-          submission.nim-kimi.yaml (Kimi K3.1 Pro) are free on NVIDIA (need the
+          submission.nim-kimi.yaml (Kimi K3.1 Pro) and submission.nim-glm53.yaml (GLM-5.3 Flash) are free on NVIDIA (need the
           NIM_API_KEY secret). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
         required: true
         default: submission.yaml
@@ -43,6 +43,7 @@ on:
           - submission.yaml
           - submission.nim.yaml
           - submission.nim-kimi.yaml
+          - submission.nim-glm53.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
       max_steps:
@@ -235,45 +236,25 @@ jobs:
           # image build is the expensive way to learn it.
           MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|.*/||')
           echo "probing $MODEL"
-          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
-            https://api.anthropic.com/v1/messages \
-            -H 'content-type: application/json' \
-            -H 'anthropic-version: 2023-06-01' \
-            -H "x-api-key: $ANTHROPIC_API_KEY" \
-            --data "{\"model\":\"$MODEL\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
-          echo "preflight HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "--- response (no key is echoed) ---"
-            python3 -c "import json;d=json.load(open('/tmp/probe.json'));print(json.dumps(d.get('error',d))[:400])" || true
-            echo "::error::the Anthropic key was not accepted - fix the secret before spending a build"
-            exit 1
-          fi
-
-      # Same idea for the free NVIDIA key: one tiny call (free tier, counts as
-      # one request) so a bad or not-yet-activated key fails in seconds. Some
-      # new keys get 403 until "Try API" is clicked once on the model page.
-      - name: Check the NIM key before building anything
-        if: startsWith(inputs.config, 'submission.nim')
-        env:
-          NIM_API_KEY: ${{ secrets.NIM_API_KEY }}
-        run: |
-          if [ -z "$NIM_API_KEY" ]; then
-            echo "::error::NIM_API_KEY secret is empty or not set"; exit 1
-          fi
-          MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|^model_api: *openai-compatible/||')
-          echo "probing $MODEL"
-          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' \
-            https://integrate.api.nvidia.com/v1/chat/completions \
-            -H 'content-type: application/json' \
-            -H "authorization: Bearer $NIM_API_KEY" \
-            --data "{\"model\":\"$MODEL\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
-          echo "preflight HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "--- response (no key is echoed) ---"
-            head -c 400 /tmp/probe.json || true
-            echo "::error::the NIM key was not accepted - fix the secret or click Try API on the model page"
-            exit 1
-          fi
+          # Run 45: a busy free endpoint answered 504 after 5 minutes and the old
+          # check blamed the key. Now: 401/403 = key, 404/410 = model gone,
+          # 429/5xx/timeout = endpoint busy, retried 3 times 30 s apart.
+          for try in 1 2 3; do
+            code=$(curl -sS -m 120 -o /tmp/probe.json -w '%{http_code}' \
+              https://integrate.api.nvidia.com/v1/chat/completions \
+              -H 'content-type: application/json' \
+              -H "authorization: Bearer $NIM_API_KEY" \
+              --data "{\"model\":\"$MODEL\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}") || code=000
+            echo "preflight try $try: HTTP $code"
+            case "$code" in
+              200) exit 0 ;;
+              401|403) head -c 400 /tmp/probe.json; echo "::error::the NIM key was refused (HTTP $code) - update the NIM_API_KEY secret"; exit 1 ;;
+              404|410) head -c 400 /tmp/probe.json; echo "::error::NVIDIA does not serve $MODEL any more (HTTP $code) - pick another model"; exit 1 ;;
+              *) head -c 300 /tmp/probe.json 2>/dev/null; echo; sleep 30 ;;
+            esac
+          done
+          echo "::error::$MODEL endpoint busy or unreachable after 3 tries (last HTTP $code) - the key is probably fine; try later or another model"
+          exit 1
 
       - name: Run the task
         working-directory: kit
