@@ -78,6 +78,20 @@ writeFileSync(WD + '/output/constraint_register.csv', 'id,document,requirement\n
 writeFileSync(WD + '/output/MOP.md', '# MOP\n' + 'Flush, clean, rinse and passivate each circuit. '.repeat(10));
 r = await fire('agent_before_settle', {outcome: 'completed'});
 ok('no send-back when complete', !r);
+// 8. run 52: a file name or a vague phrase in "where" is not a false done
+{
+  const items8 = [
+   {id:'W1',kind:'write',quote:'Write output/constraint_register.csv listing every requirement from the project documents',target:'output/constraint_register.csv',where:'constraint_register.csv',status:'done',evidence:'output/constraint_register.csv'},
+   {id:'W2',kind:'write',quote:'write output/MOP.md describing the procedure',target:'output/MOP.md',where:'Full document',status:'done',evidence:'output/MOP.md'},
+   {id:'W3',kind:'write',quote:'write output/MOP.md describing the procedure',target:'output/MOP.md',where:'Section 9 Passivation',status:'done',evidence:'output/MOP.md'}];
+  writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: items8}));
+  execSync('sleep 1; touch ' + WD + '/output/*');
+  const r8b = await fire('agent_before_settle', {outcome: 'completed'});
+  const m8 = r8b?.entries?.[0]?.content ?? '';
+  ok('file name or vague "where" not sent back (run 52)', !/W1:|W2:/.test(m8));
+  ok('missing real section still sent back', /W3: marked done, but 'Section 9 Passivation' was not found/.test(m8));
+}
+
 // 5. resume: cut-off resumes, daily quota stops
 await fire('turn_end', {message: {role: 'assistant', stopReason: 'error', errorMessage: 'Google stream ended without a finish reason', content: []}});
 r = await fire('agent_before_settle', {outcome: 'error'});

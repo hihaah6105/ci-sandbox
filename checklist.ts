@@ -308,7 +308,12 @@ for it in req["items"]:
         if thin:
             res[iid] = "target file %s %s" % (target, thin); continue
         where = (it.get("where") or "").strip().lower()
-        if where and text and where not in low:
+        # Run 52: "where" held a file name ("wire_schedule.csv") or a phrase
+        # ("Full document"), and six good items were sent back. Only a short
+        # sheet, section or column label is looked for.
+        vague = re.search(r"\.[a-z0-9]{2,4}\b|/", where) or len(where.split()) > 5 or re.search(
+            r"\b(full|whole|entire|all|document|file|throughout|various|multiple)\b", where)
+        if where and text and not vague and where not in low:
             res[iid] = "'%s' was not found in %s" % (it.get("where"), target); continue
     else:
         ev = (it.get("evidence") or "").strip()
