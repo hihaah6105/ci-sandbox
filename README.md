@@ -15,7 +15,11 @@ by default, because the official runner sets no `PLE_` variables.
 | 2.1 | `checklist.ts` | Prose evidence is not matched against files (run 50 shrank a good answer to pass it); a warning if a deliverable shrinks by half. |
 | 2.2 | `resume.ts` | No resumes on a per-day quota error. |
 | 2.3 | `checklist.ts` | Header-only CSV/TSV/XLSX, all-empty JSON and write-ups under 300 characters are not "done". |
-| 3 | `checklist.ts` | A constraint register must cite at least 60% of the documents the agent read that state requirements. |
+| 3 | `checklist.ts` | A constraint register must cite at least half of the project documents that state requirements (read or not; unread ones are named), and must hold their limit values. |
+| 4a | `writecheck.ts` | Right after each write, deliverable files changed since the last check are re-opened; empty, header-only, broken or all-empty files are reported on that same tool result. |
+| 4b | `writecheck.ts` | After about a third of the steps with no deliverable written, a one-time nudge to write a full first draft now. |
+| 4c | `writecheck.ts`, `checklist.ts` | Spreadsheet formulas with no saved value (they read as blank) are flagged. |
+| 4d | `checklist.ts` | Send-backs list problems in a fixed order: files exist, complete, sources covered, values, open items, wording. |
 
 Nothing in the extensions knows any task or answer: every check compares the
 model's own claims with the instruction, its tool log, or the files it wrote.
@@ -29,7 +33,7 @@ earlier harness, unused).
 ## Switches (for dev baselines only)
 
 `PLE_CHECKLIST=off|self|verify` (default verify), `PLE_INVENTORY=off|on`
-(default on), `PLE_RESUME=off`, `PLE_CHECKLIST_SENDBACKS` (3), `PLE_RESUME_MAX` (6).
+(default on), `PLE_WRITECHECK=off`, `PLE_DRAFT=off`, `PLE_RESUME=off`, `PLE_CHECKLIST_SENDBACKS` (3), `PLE_RESUME_MAX` (6).
 
 ## Test offline
 

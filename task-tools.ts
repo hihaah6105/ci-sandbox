@@ -31,6 +31,7 @@ import path from 'node:path';
 import {registerChecklist} from './checklist.ts';
 import {registerInventory} from './inventory.ts';
 import {registerResume} from './resume.ts';
+import {registerDraftNudge, registerWriteCheck} from './writecheck.ts';
 
 const RELAY = process.env.TASK_RELAY_URL ?? "";
 const WORKDIR = process.env.TASK_WORKDIR ?? "/";
@@ -202,4 +203,6 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 	registerInventory(pi, relay, WORKDIR);
 	registerChecklist(pi, relay, WORKDIR);
 	registerResume(pi);
+	registerWriteCheck(pi, relay, WORKDIR);
+	registerDraftNudge(pi, relay, WORKDIR);
 }

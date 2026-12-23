@@ -44,20 +44,11 @@ export function note(mode: Mode): string {
 	return `
 
 Working method (checklist):
-1. Before any other work, read the instruction and write ${CHECKLIST} as JSON: {"items": [...]}. Make one item for each thing the task asks for: every deliverable file to write, every input file or source to read, every value to compute, and every question to answer. Each item has these fields:
-   - id: "C1", "C2", ...
-   - kind: "read", "compute", "write" or "answer"
-   - quote: for write, compute and answer items, the exact words of the instruction that ask for it, copied word for word; for read items it may be empty
-   - target: the file path to read, or the deliverable path the result goes into
-   - where: optional sheet, section or column name in the target
-   - status: "open", "done" or "cannot_do"
-   - evidence: for done, the output path and cell, or the value, that shows it; for cannot_do, the reason
-2. Update the checklist as you work. Set an item to done only when the result is really in the deliverable. Add items when you find more work. Never delete or reword items.
-3. If something truly cannot be done, mark it cannot_do and give the reason. An honest cannot_do is better than a done that is not true.
-4. Keep a short read index in ${NOTES_DIR}/notes.md: for each file you read, its path, the pages or sheets, and the key facts and numbers you took from it. Check it before reading a file again.
-5. A reply with no tool call ends the run. While any item is open, every reply must call a tool; never announce a next step without doing it in the same reply.
-6. When you stop, the checklist is checked, and you are sent back if items are still open.
-7. If the task asks for a constraint or requirements register, give every document you read that sets a requirement, limit or instruction its own rows, naming the document: specifications, site instructions, permits, revisions, RFI answers and vendor limits. A register that cites only a few documents will be sent back.${verify}`;
+1. First, write ${CHECKLIST} as {"items": [...]}: one item per deliverable file, input file or source to read, value to compute, and question to answer. Fields: id ("C1", ...); kind (read, compute, write or answer); quote (the instruction's exact words asking for it; may be empty for read); target (file to read, or deliverable path); where (optional sheet, section or column); status (open, done or cannot_do); evidence (for done, the output path and cell or the value; for cannot_do, the reason).
+2. Update it as you work. Mark done only when the result is really in the deliverable. Add items as you find work; never delete or reword items. An honest cannot_do with its reason beats a false done.
+3. Keep a read index in ${NOTES_DIR}/notes.md (path, pages or sheets, key facts and numbers per file) and check it before re-reading.
+4. A reply with no tool call ends the run: while any item is open, every reply calls a tool. When you stop, the checklist is checked and you are sent back if items are open.
+5. A constraint or requirements register gives every project document that sets a requirement, limit or instruction its own rows, naming the document and the governing value: specifications, site instructions, permits, revisions, RFI answers and vendor limits. A register citing only a few documents, or none of their values, is sent back.${verify}`;
 }
 
 export function normalize(s: string): string {
@@ -251,8 +242,13 @@ def thin_reason(path, text):
         try:
             z = zipfile.ZipFile(path)
             sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml")]
-            if sheets and max(len(re.findall(r"<row[ >]", z.read(n).decode("utf8", "ignore"))) for n in sheets) < 2:
+            xml = [z.read(n).decode("utf8", "ignore") for n in sheets]
+            if sheets and max(len(re.findall(r"<row[ >]", x)) for x in xml) < 2:
                 return "has a header but no data rows in any sheet"
+            # Rung 4c: formulas written by a script have no saved value.
+            nf = sum(len(re.findall(r"<c [^>]*>\s*<f>[^<]*</f>\s*(?:<v>\s*</v>\s*)?</c>|<c [^>]*>\s*<f>[^<]*</f>\s*<v/>", x)) for x in xml)
+            if nf:
+                return "has %d formula cell(s) with no saved value, which read as blank; write the computed numbers as values" % nf
         except Exception:
             return None
     elif low.endswith(".docx"):
@@ -329,24 +325,35 @@ for it in req["items"]:
         # is not matched against the file. Matching it made the agent shrink a
         # full submission to a skeleton.
 # Rung 3 (runs 48-51): constraint registers were the main loss on every
-# scored task. A done register must cite most of the documents the agent read
-# that state requirements. Generic: no task names, only the read log.
-REQ = re.compile(r"\b(shall|must|required|requirement|not exceed|no more than|at least|minimum|maximum|limit|prohibited|permit)\b", re.I)
-def doc_key(p):
-    base = os.path.basename(p).split("__")[-1]
+# scored task. A done register must cite most of the project documents that
+# state requirements: the ones the agent read, plus (when the inventory made
+# text copies) the ones it never opened. Generic: no task names.
+# Rung 3b: a cited document should also have one of its stated limits (a
+# number from a "shall/must/not exceed" sentence) somewhere in the register.
+STRONG = re.compile(r"\b(shall|must|not exceed|no more than|prohibited|is required|are required|not be less than|not to exceed)\b", re.I)
+WEAK = re.compile(r"\b(required|requirement|minimum|maximum|limit|permit|at least)\b", re.I)
+TABULAR = (".xlsx", ".xls", ".csv", ".tsv", ".xlsx.txt", ".xls.txt", ".csv.txt", ".tsv.txt", ".dxf", ".dxf.txt")
+def doc_name(p):
+    return os.path.basename(p).split("__")[-1]
+def doc_keys(p):
+    base = doc_name(p)
     for _ in range(2):
         base = re.sub(r"\.(txt|md|pdf|png|jpe?g|docx?|xlsx?|csv|json|dxf|dwg)$", "", base, flags=re.I)
     base = re.sub(r"_p(age)?\d+$", "", base)
     toks = [t for t in re.split(r"[_\s]+", base) if t]
-    if not toks:
-        return None
-    if toks[0].isdigit():
-        key = "".join(t for t in toks[:3] if t.isdigit())
-    else:
-        key = toks[0]
-    if not re.search(r"\d", key) or len(key) < 3:
-        return None
-    return re.sub(r"[^a-z0-9]", "", key.lower())
+    norm = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())
+    keys = set()
+    if toks and toks[0].isdigit():
+        keys.add(norm("".join(t for t in toks[:3] if t.isdigit())))
+    for t in toks[:3]:
+        if re.search(r"\d", t) and len(norm(t)) >= 3:
+            keys.add(norm(t))
+            break
+    if len(toks) >= 2:
+        two = norm(toks[0] + toks[1])
+        if re.search(r"\d", two) or len(two) >= 8:
+            keys.add(two)
+    return {k for k in keys if len(k) >= 3}
 def is_source(p):
     low = p.lower()
     if "/output/" in low or low.endswith("task.md") or "checklist" in low or low.endswith("notes.md"):
@@ -354,22 +361,52 @@ def is_source(p):
     if low.startswith("/tmp/") and "/ple_notes/text/" not in low and "/ple_notes/pages/" not in low:
         return False
     return True
-req_docs = {}
-for p in req.get("reads") or []:
+NUMRE = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?![\w.]*\.\d)")
+def limits(text):
+    out = set()
+    for sent in re.split(r"(?<=[.;\n])\s+", text):
+        if STRONG.search(sent):
+            for m in NUMRE.findall(sent):
+                try:
+                    v = float(m.replace(",", ""))
+                except ValueError:
+                    continue
+                if 1900 <= v <= 2100 and "." not in m:
+                    continue
+                out.add(v)
+    return out
+def read_text(p):
+    try:
+        return text_of(open(p, "rb").read()[:400000])
+    except Exception:
+        return ""
+req_docs, opened = {}, set()
+cands = [(p, True) for p in (req.get("reads") or [])]
+txt_root = "/tmp/ple_notes/text"
+if os.path.isdir(txt_root):
+    for r, _, fs in os.walk(txt_root):
+        for f in fs:
+            cands.append((os.path.join(r, f), False))
+for p, was_read in cands:
     if not is_source(p) or not os.path.isfile(p):
         continue
-    k = doc_key(p)
-    if not k:
+    keys = doc_keys(p)
+    if not keys:
         continue
+    name = doc_name(p)
+    ident = min(keys)
     if p.lower().endswith((".png", ".jpg", ".jpeg")):
-        req_docs.setdefault(k, os.path.basename(p).split("__")[-1])
-        continue
-    try:
-        t = text_of(open(p, "rb").read()[:400000])
-    except Exception:
-        continue
-    if REQ.search(t):
-        req_docs.setdefault(k, os.path.basename(p).split("__")[-1])
+        info = req_docs.setdefault(ident, {"name": name, "keys": keys, "lim": set()})
+    else:
+        t = read_text(p)
+        strong = STRONG.search(t)
+        if not strong and (name.lower().endswith(TABULAR) or not WEAK.search(t)):
+            continue
+        info = req_docs.setdefault(ident, {"name": name, "keys": keys, "lim": set()})
+        info["lim"] |= limits(t)
+    info["keys"] |= keys
+    if was_read:
+        opened.add(ident)
 for it in req["items"]:
     t = (it.get("target") or "").strip()
     if it.get("kind") != "write" or "register" not in t.lower() or it.get("id") in res:
@@ -377,14 +414,25 @@ for it in req["items"]:
     p = resolve(t.split("::")[0])
     if not p or len(req_docs) < 3:
         continue
-    reg = re.sub(r"[^a-z0-9]", "", text_of(open(p, "rb").read()).lower())
-    cited = [k for k in req_docs if k in reg]
-    missing = [req_docs[k] for k in req_docs if k not in reg]
-    res["__cover"] = {"target": t, "sources": len(req_docs), "cited": len(cited)}
-    if len(cited) < 0.6 * len(req_docs):
-        res[it.get("id")] = ("cites only %d of the %d documents you read that state requirements. Not cited: %s. "
-            "Add a row for each requirement, limit or instruction those documents set, naming the document"
-            % (len(cited), len(req_docs), ", ".join(missing[:10])))
+    raw = text_of(open(p, "rb").read())
+    reg = re.sub(r"[^a-z0-9]", "", raw.lower())
+    have = nums(raw)
+    cited = [k for k, v in req_docs.items() if any(x in reg for x in v["keys"])]
+    missing = sorted((k for k in req_docs if k not in cited), key=lambda k: (k in opened, req_docs[k]["name"]))
+    novalue = [k for k in cited if req_docs[k]["lim"] and not any(abs(h - w) <= max(1e-9, 1e-3 * abs(w)) for w in req_docs[k]["lim"] for h in have)]
+    res["__cover"] = {"target": t, "sources": len(req_docs), "opened": len(opened), "cited": len(cited), "values_missing": len(novalue)}
+    msgs = []
+    if len(cited) < 0.5 * len(req_docs):
+        shown = ["%s%s" % (req_docs[k]["name"], "" if k in opened else " (not opened yet)") for k in missing[:10]]
+        msgs.append("cites only %d of the %d project documents that state requirements. Not cited: %s. "
+            "Open each, and add a row for every requirement, limit or instruction it sets, naming the document"
+            % (len(cited), len(req_docs), ", ".join(shown)))
+    if len(novalue) >= 3:
+        ex = ["%s (e.g. %g)" % (req_docs[k]["name"], sorted(req_docs[k]["lim"])[0]) for k in novalue[:6]]
+        msgs.append("cites these documents but none of the limits they state appear in it: %s. "
+            "Put each governing value in the register" % ", ".join(ex))
+    if msgs:
+        res[it.get("id")] = "; and it ".join(msgs)
 sizes = {}
 for it in req["items"]:
     t = (it.get("target") or "").strip().split("::")[0]
@@ -499,7 +547,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			}
 		}
 		if (files.length) {
-			const reads = [...new Set(log.filter((e) => e.startsWith('/') && !/\s/.test(e)))].slice(-400);
+			const cmdPaths = log.flatMap((e) => [...e.matchAll(/\/(?:[\w.-]+\/)+[\w.-]+\.(?:txt|pdf|docx?|xlsx?|csv|md|json|dxf|png|jpe?g)\b/g)].map((m) => m[0]));
+			const reads = [...new Set([...log.filter((e) => e.startsWith('/') && !/\s/.test(e)), ...cmdPaths])].slice(-400);
 			const req = Buffer.from(JSON.stringify({items: files, since, workdir, reads})).toString('base64');
 			const script = Buffer.from(CHECKER).toString('base64');
 			const raw = await exec(
@@ -570,14 +619,29 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const next = firstOpen
 			? `${firstOpen.id} (${firstOpen.kind ?? 'item'}${firstOpen.target ? `: ${firstOpen.target}` : ''})`
 			: `the first problem below`;
-		const rank = (p: string) => (p.includes('still open') ? 1 : p.includes('marked done, but') ? 0 : p.includes('quote') ? 3 : 2);
-		const listed = [...blocking].sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+		// Rung 4d (Harness² "ordered self-review"): always the same order, so the
+		// most damaging problem comes first: missing files, broken or thin files,
+		// uncovered sources, values, open items, then checklist wording.
+		const STEPS: [string, RegExp][] = [
+			['1 files exist', /does not exist|is empty\b|no target path|no checklist/i],
+			['2 files are complete', /no data rows|under 300|not valid|placeholder|shrank|empty or zero|formula cell|not changed after/i],
+			['3 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
+			['4 values are in the files', /evidence|was not found in/i],
+			['5 open items are done', /still open|was removed/i],
+		];
+		const step = (p: string) => {
+			const i = STEPS.findIndex(([, re]) => re.test(p));
+			return i < 0 ? STEPS.length : i;
+		};
+		const listed = [...blocking].sort((a, b) => step(a) - step(b)).slice(0, 8);
+		console.error(`PLE_REVIEW ${JSON.stringify({steps: listed.map(step)})}`);
 		const content =
 			`You stopped, but the task is not finished (check ${sendbacks} of ${maxSendbacks}). ` +
 			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
 			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
 			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
-			`${blocking.length} problem(s), the first ${listed.length}:\n- ` +
+			`Review in this order: files exist, files are complete, sources are covered, values are in the files, open items are done, checklist wording. ` +
+			`${blocking.length} problem(s), the first ${listed.length} in that order:\n- ` +
 			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};
 	});
