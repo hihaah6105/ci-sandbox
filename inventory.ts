@@ -8,8 +8,8 @@
  * what exists, which files are scans (no OCR is installed), which are older
  * revisions, and where a text copy of each file already is.
  *
- * PLE_INVENTORY=on enables it (default off, so the baseline stays the
- * baseline). Nothing here knows any task: it lists and converts files only.
+ * On by default since 2026-12-23 (the official runner sets no PLE_ variables);
+ * PLE_INVENTORY=off turns it off for a baseline run. Nothing here knows any task: it lists and converts files only.
  */
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {readFileSync} from 'node:fs';
@@ -66,7 +66,7 @@ ${lines.join('\n')}`;
 }
 
 export function registerInventory(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
-	if ((env.PLE_INVENTORY ?? 'off') !== 'on') return;
+	if ((env.PLE_INVENTORY || 'on') !== 'on') return;
 	const here = path.dirname(fileURLToPath(import.meta.url));
 	const script = Buffer.from(readFileSync(path.join(here, 'convert.py'))).toString('base64');
 	let section: string | undefined;

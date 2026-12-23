@@ -3,11 +3,13 @@
  * model writes and keeps, plus a check when the model tries to stop.
  *
  * PLE_CHECKLIST selects the mode:
- *   off    - nothing changes (the default, so the baseline stays the baseline)
+ *   off    - nothing changes (use it for a baseline run)
  *   self   - the model writes and ticks its own checklist; when it stops with
  *            items still open (or no checklist), it is sent back to work.
  *            Ticks are also verified, but only logged (the false-done rate).
  *   verify - as self, and ticks that fail verification count as open.
+ *            The default since 2026-12-23: the official runner sets no
+ *            PLE_ variables, so the default is what a submission runs.
  * PLE_CHECKLIST_SENDBACKS caps the send-backs (default 3).
  *
  * The checklist lives in /tmp/ple_notes in the task container, outside the
@@ -54,7 +56,8 @@ Working method (checklist):
 3. If something truly cannot be done, mark it cannot_do and give the reason. An honest cannot_do is better than a done that is not true.
 4. Keep a short read index in ${NOTES_DIR}/notes.md: for each file you read, its path, the pages or sheets, and the key facts and numbers you took from it. Check it before reading a file again.
 5. A reply with no tool call ends the run. While any item is open, every reply must call a tool; never announce a next step without doing it in the same reply.
-6. When you stop, the checklist is checked, and you are sent back if items are still open.${verify}`;
+6. When you stop, the checklist is checked, and you are sent back if items are still open.
+7. If the task asks for a constraint or requirements register, give every document you read that sets a requirement, limit or instruction its own rows, naming the document: specifications, site instructions, permits, revisions, RFI answers and vendor limits. A register that cites only a few documents will be sent back.${verify}`;
 }
 
 export function normalize(s: string): string {
@@ -244,8 +247,23 @@ def thin_reason(path, text):
             return x not in (None, "", 0, 0.0, False)
         if not filled(data):
             return "holds only empty or zero values"
+    elif low.endswith(".xlsx"):
+        try:
+            z = zipfile.ZipFile(path)
+            sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml")]
+            if sheets and max(len(re.findall(r"<row[ >]", z.read(n).decode("utf8", "ignore"))) for n in sheets) < 2:
+                return "has a header but no data rows in any sheet"
+        except Exception:
+            return None
+    elif low.endswith(".docx"):
+        try:
+            body = zipfile.ZipFile(path).read("word/document.xml").decode("utf8", "ignore")
+        except Exception:
+            return None
+        if len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()) < 300:
+            return "is under 300 characters, too short to be the finished write-up"
     elif low.endswith((".md", ".txt")):
-        if len(text.strip()) < 300:
+        if len(re.sub(r"\s+", " ", text).strip()) < 300:
             return "is under 300 characters, too short to be the finished write-up"
     return None
 def resolve(target):
@@ -310,6 +328,63 @@ for it in req["items"]:
         # Rung 2.1 (run 50): prose evidence is a description, not a quote, so it
         # is not matched against the file. Matching it made the agent shrink a
         # full submission to a skeleton.
+# Rung 3 (runs 48-51): constraint registers were the main loss on every
+# scored task. A done register must cite most of the documents the agent read
+# that state requirements. Generic: no task names, only the read log.
+REQ = re.compile(r"\b(shall|must|required|requirement|not exceed|no more than|at least|minimum|maximum|limit|prohibited|permit)\b", re.I)
+def doc_key(p):
+    base = os.path.basename(p).split("__")[-1]
+    for _ in range(2):
+        base = re.sub(r"\.(txt|md|pdf|png|jpe?g|docx?|xlsx?|csv|json|dxf|dwg)$", "", base, flags=re.I)
+    base = re.sub(r"_p(age)?\d+$", "", base)
+    toks = [t for t in re.split(r"[_\s]+", base) if t]
+    if not toks:
+        return None
+    if toks[0].isdigit():
+        key = "".join(t for t in toks[:3] if t.isdigit())
+    else:
+        key = toks[0]
+    if not re.search(r"\d", key) or len(key) < 3:
+        return None
+    return re.sub(r"[^a-z0-9]", "", key.lower())
+def is_source(p):
+    low = p.lower()
+    if "/output/" in low or low.endswith("task.md") or "checklist" in low or low.endswith("notes.md"):
+        return False
+    if low.startswith("/tmp/") and "/ple_notes/text/" not in low and "/ple_notes/pages/" not in low:
+        return False
+    return True
+req_docs = {}
+for p in req.get("reads") or []:
+    if not is_source(p) or not os.path.isfile(p):
+        continue
+    k = doc_key(p)
+    if not k:
+        continue
+    if p.lower().endswith((".png", ".jpg", ".jpeg")):
+        req_docs.setdefault(k, os.path.basename(p).split("__")[-1])
+        continue
+    try:
+        t = text_of(open(p, "rb").read()[:400000])
+    except Exception:
+        continue
+    if REQ.search(t):
+        req_docs.setdefault(k, os.path.basename(p).split("__")[-1])
+for it in req["items"]:
+    t = (it.get("target") or "").strip()
+    if it.get("kind") != "write" or "register" not in t.lower() or it.get("id") in res:
+        continue
+    p = resolve(t.split("::")[0])
+    if not p or len(req_docs) < 3:
+        continue
+    reg = re.sub(r"[^a-z0-9]", "", text_of(open(p, "rb").read()).lower())
+    cited = [k for k in req_docs if k in reg]
+    missing = [req_docs[k] for k in req_docs if k not in reg]
+    res["__cover"] = {"target": t, "sources": len(req_docs), "cited": len(cited)}
+    if len(cited) < 0.6 * len(req_docs):
+        res[it.get("id")] = ("cites only %d of the %d documents you read that state requirements. Not cited: %s. "
+            "Add a row for each requirement, limit or instruction those documents set, naming the document"
+            % (len(cited), len(req_docs), ", ".join(missing[:10])))
 sizes = {}
 for it in req["items"]:
     t = (it.get("target") or "").strip().split("::")[0]
@@ -348,7 +423,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			text_tail: text.slice(-160), thinking_tail: thinking.slice(-300),
 		})}`);
 	});
-	const mode = (env.PLE_CHECKLIST ?? 'off') as Mode;
+	const mode = (env.PLE_CHECKLIST || 'verify') as Mode;
 	if (mode !== 'self' && mode !== 'verify') return;
 	const maxSendbacks = Number(env.PLE_CHECKLIST_SENDBACKS ?? 3);
 	// Run 40 worked 77 steps without ever writing a valid checklist, so the stop
@@ -424,7 +499,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			}
 		}
 		if (files.length) {
-			const req = Buffer.from(JSON.stringify({items: files, since, workdir})).toString('base64');
+			const reads = [...new Set(log.filter((e) => e.startsWith('/') && !/\s/.test(e)))].slice(-400);
+			const req = Buffer.from(JSON.stringify({items: files, since, workdir, reads})).toString('base64');
 			const script = Buffer.from(CHECKER).toString('base64');
 			const raw = await exec(
 				`echo ${script} | base64 -d > /tmp/ple_check.py && python3 /tmp/ple_check.py ${req}`,
@@ -433,6 +509,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 				const res = JSON.parse(raw.trim().split('\n').pop() ?? '{}') as Record<string, string>;
 				const sizes = (res['__sizes'] ?? {}) as unknown as Record<string, number>;
 				delete res['__sizes'];
+				if (res['__cover']) console.error(`PLE_CHECKLIST register_cover ${JSON.stringify(res['__cover'])}`);
+				delete res['__cover'];
 				for (const [id, problem] of Object.entries(res)) out.push(`${id}: marked done, but ${problem}.`);
 				// Rung 2.1: warn when a deliverable shrinks to under half its largest size.
 				for (const [t, size] of Object.entries(sizes)) {

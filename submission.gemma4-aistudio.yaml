@@ -1,0 +1,13 @@
+# Dev route: Gemma 4 26B A4B served free by Google AI Studio (same GEMINI_API_KEY
+# as submission.yaml). gemma-4-26b is on the allowed-model list, so this is the
+# same model family as an official run, but served by AI Studio, not google-cloud
+# Vertex: still local dev only. Free-tier limits for Gemma are per model; users
+# reported a ~16K tokens-per-minute cap in July 2026 that would block long
+# prompts. A 12-step plumbing run checks this first.
+name: pi-starter-gemma4-aistudio
+model_api: gemini/gemma-4-26b-a4b-it
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py

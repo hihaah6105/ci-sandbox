@@ -1,13 +1,17 @@
-# Stage 2 entry. model_api must be one of the eight sponsored models:
+# Stage 2 entry: the Pi starter plus our extensions, frozen 2026-12-23.
+# Extensions on by default (no PLE_ variables needed):
+#   checklist verify (rungs 1, 2.1, 2.3, 3), resume after cut-offs (1.2, 2.2),
+#   file inventory with text copies and page images (2).
+# model_api must be one of the eight sponsored models:
 #   google-cloud/gemini-4-argon        google-cloud/gemini-3.8-flash
 #   google-cloud/gemini-3.1-pro-preview  google-cloud/claude-opus-5-5
 #   google-cloud/gpt-oss-120b          google-cloud/glm-5.2
 #   google-cloud/gemma-4-26b           google-cloud/llama-4-maverick
-#
-# For free local dev runs, copy submission.dev.yaml over this file instead.
-name: contract-first
+# Which model to declare is still open: dev runs used Gemini Flash-Lite only.
+name: pi-evidence-harness
 model_api: google-cloud/claude-opus-5-5
 install: >-
-  uv venv --python 3.12 /opt/harness/venv
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py

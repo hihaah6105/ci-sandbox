@@ -49,6 +49,7 @@ on:
         options:
           - submission.yaml
           - submission.gemini31lite.yaml
+          - submission.gemma4-aistudio.yaml
           - submission.nim.yaml
           - submission.nim-kimi.yaml
           - submission.nim-glm53.yaml
@@ -77,7 +78,7 @@ on:
           self = the model keeps a checklist and is sent back while items are
           open; verify = as self, and each tick is checked against the files.
         type: choice
-        default: "off"
+        default: verify
         options: ["off", self, verify]
       inventory:
         description: >-
@@ -85,7 +86,7 @@ on:
           starts, convert every project file to text in the task container and
           add a file inventory (scans, older revisions, sizes) to the prompt.
         required: false
-        default: 'off'
+        default: 'on'
         type: choice
         options:
           - 'off'
@@ -217,7 +218,7 @@ jobs:
           maxout = 8192 if config.startswith("submission.nim") and "glm53" not in config else 0
           # Self-hosted Gemma (modal_gemma/ple_gemma.py) has a 98,304-token server
           # context; Pi must compact before that, leaving room for a 16K reply.
-          ctxwin = 80000 if "modal" in config else 0
+          ctxwin = 60000 if "modal" in config else 0  # fits a 64K-context server (Lightning T4 or Modal L4)
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
