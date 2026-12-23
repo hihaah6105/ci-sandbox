@@ -16,6 +16,7 @@
  * deliverables. Nothing here knows any task's answer: every check compares the
  * model's own claims with the instruction, the tool log, or the files it wrote.
  */
+import {consistencyProblems} from './consistency.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 
 export type Mode = 'off' | 'self' | 'verify';
@@ -48,7 +49,8 @@ Working method (checklist):
 2. Update it as you work. Mark done only when the result is really in the deliverable. Add items as you find work; never delete or reword items. An honest cannot_do with its reason beats a false done.
 3. Keep a read index in ${NOTES_DIR}/notes.md (path, pages or sheets, key facts and numbers per file) and check it before re-reading.
 4. A reply with no tool call ends the run: while any item is open, every reply calls a tool. When you stop, the checklist is checked and you are sent back if items are open.
-5. A constraint or requirements register gives every project document that sets a requirement, limit or instruction its own rows, naming the document and the governing value: specifications, site instructions, permits, revisions, RFI answers and vendor limits. A register citing only a few documents, or none of their values, is sent back.${verify}`;
+5. A constraint or requirements register gives every project document that sets a requirement, limit or instruction its own rows, naming the document and the governing value: specifications, site instructions, permits, revisions, RFI answers and vendor limits. A register citing only a few documents, or none of their values, is sent back.
+6. Your files must agree with each other: a fact in two files has one value, a drawing of a table shows every row with the same values, and a schedule never books one crew, skid or unit for two jobs at once unless the documents allow it.${verify}`;
 }
 
 export function normalize(s: string): string {
@@ -660,7 +662,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			// Stress test: PLE prompts say "read task.md first", so the asks are
 			// in task.md. Quotes from it were called "not in the instruction".
 			if (brief === undefined) brief = await readBrief();
-			const checks = [...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items))];
+			const checks = [...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items)), ...(await consistencyProblems(relay, workdir, env))];
 			if (frozen) {
 				const ids = new Set(items.map((it) => it.id));
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
@@ -696,9 +698,10 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const STEPS: [string, RegExp][] = [
 			['1 files exist', /does not exist|is empty\b|no target path|no checklist/i],
 			['2 files are complete', /no data rows|under 300|not valid|placeholder|shrank|empty or zero|formula cell|not changed after/i],
-			['3 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
-			['4 values are in the files', /evidence|was not found in/i],
-			['5 open items are done', /still open|was removed/i],
+			['3 files agree with each other', /disagree on|draws only|not in that row|books the same/i],
+			['4 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
+			['5 values are in the files', /evidence|was not found in/i],
+			['6 open items are done', /still open|was removed/i],
 		];
 		const step = (p: string) => {
 			const i = STEPS.findIndex(([, re]) => re.test(p));
@@ -711,7 +714,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
 			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
 			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
-			`Review in this order: files exist, files are complete, sources are covered, values are in the files, open items are done, checklist wording. ` +
+			`Review in this order: files exist, files are complete, files agree with each other, sources are covered, values are in the files, open items are done, checklist wording. ` +
 			`${blocking.length} problem(s), the first ${listed.length} in that order:\n- ` +
 			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};

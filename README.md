@@ -19,7 +19,8 @@ by default, because the official runner sets no `PLE_` variables.
 | 4a | `writecheck.ts` | Right after each write, deliverable files changed since the last check are re-opened; empty, header-only, broken or all-empty files are reported on that same tool result. |
 | 4b | `writecheck.ts` | After about a third of the steps with no deliverable written, a one-time nudge to write a full first draft now. |
 | 4c | `writecheck.ts`, `checklist.ts` | Spreadsheet formulas with no saved value (they read as blank) are flagged. |
-| 4d | `checklist.ts` | Send-backs list problems in a fixed order: files exist, complete, sources covered, values, open items, wording. |
+| 4d | `checklist.ts` | Send-backs list problems in a fixed order: files exist, complete, agree with each other, sources covered, values, open items, wording. |
+| 5 | `consistency.ts` | At the stop check: the model's own files must not contradict each other. Tables that share a name-like key (B-01, C1 + stage) must give one value per fact; a DXF drawing of a table must show every row with the same numbers; a schedule must not book one crew, skid or unit for two rows at once. Found from the grader reports of runs 48-53. |
 
 Nothing in the extensions knows any task or answer: every check compares the
 model's own claims with the instruction, its tool log, or the files it wrote.
@@ -33,7 +34,7 @@ earlier harness, unused).
 ## Switches (for dev baselines only)
 
 `PLE_CHECKLIST=off|self|verify` (default verify), `PLE_INVENTORY=off|on`
-(default on), `PLE_WRITECHECK=off`, `PLE_DRAFT=off`, `PLE_RESUME=off`, `PLE_CHECKLIST_SENDBACKS` (3), `PLE_RESUME_MAX` (6).
+(default on), `PLE_WRITECHECK=off`, `PLE_DRAFT=off`, `PLE_CONSIST=off`, `PLE_RESUME=off`, `PLE_CHECKLIST_SENDBACKS` (3), `PLE_RESUME_MAX` (10).
 
 ## Test offline
 
@@ -45,11 +46,23 @@ Fakes the agent and runs every hook on a temp task: no model, no network.
 ```
 node --experimental-strip-types tests/stress_scenarios.mjs
 ```
-44 stress scenarios on a deliberately messy task folder built by
+48 stress scenarios on a deliberately messy task folder built by
 `tests/make_messy_task.py` (revisions Rev9/Rev10, a cancelled standard, scans,
 formulas with no saved value, slides, e-mail, photos, nested zips, broken
 files, documents with and without ID numbers). Needs python-docx, openpyxl,
 pymupdf, ezdxf and pillow, as the task image has.
+
+```
+node --experimental-strip-types tests/consistency_scenarios.mjs
+```
+23 scenarios for rung 5: drawings missing rows or showing other numbers,
+files disagreeing on a skid or size, double-booked crews (hours, dates or
+start + duration), and the cases that must not be reported (rounding, units,
+prose worded differently, files about different stages, back-to-back jobs).
+
+`python3 tools/judge_audit.py <verifier folder>...` (dev only) checks a rubric
+judge's credit against the text it was shown. Run 48's spillway 1.000 had 11
+credited items whose quoted evidence is not in the memo.
 
 ## Dev runs
 

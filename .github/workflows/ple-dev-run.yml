@@ -373,7 +373,7 @@ jobs:
           # found (PLE_CHECKLIST). These go to the agent's stderr, which is only
           # in the artifact zip otherwise. Run 39 needed a manual download.
           echo "===== stop reasons and checklist reports ====="
-          grep -h -E "PLE_STOP|PLE_CHECKLIST|PLE_INVENTORY|PLE_RESUME|PLE_PACER|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
+          grep -h -E "PLE_STOP|PLE_CHECKLIST|PLE_CONSIST|PLE_WRITECHECK|PLE_REVIEW|PLE_INVENTORY|PLE_RESUME|PLE_PACER|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
           echo
           # The evaluator already records every tool call in trajectory.json.
           # Summarise it rather than dumping 220 KB of JSON into the log.
@@ -431,20 +431,42 @@ jobs:
           echo "| task | reward |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---:|" >> "$GITHUB_STEP_SUMMARY"
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json, glob, os
-          rows = []
-          for m in glob.glob('all/**/manifest.json', recursive=True):
-              try:
-                  for tid, rec in json.load(open(m))['tasks'].items():
-                      rows.append((tid, rec.get('reward')))
-              except Exception:
-                  pass
-          for tid, r in sorted(set(rows)):
-              print(f"| {tid} | {r} |")
-          if rows:
-              vals = [r for _, r in rows if isinstance(r, (int, float))]
-              if vals:
-                  print(f"| **mean of {len(vals)}** | **{sum(vals)/len(vals):.4f}** |")
-          else:
-              print("| no manifest found | check the run log |")
+          import json, glob, os, re
+          # One row per task. Each task's artifact ("ple-<task>") holds its
+          # manifest twice (entry/ and kit/runs/), so read by task id, not by
+          # file, or the mean counts every task twice. A task with no reward
+          # (for example the judge could not be reached) is shown, not hidden.
+          tasks = {}
+          for art in sorted(glob.glob('all/ple-*')):
+              tid = os.path.basename(art)[4:]
+              reward = None
+              for m in glob.glob(f'{art}/**/artifacts/manifest.json', recursive=True):
+                  try:
+                      rec = json.load(open(m)).get('tasks', {})
+                  except Exception:
+                      continue
+                  if isinstance(rec, dict) and isinstance((rec.get(tid) or {}).get('reward'), (int, float)):
+                      reward = rec[tid]['reward']
+              why = ''
+              if reward is None:
+                  fails = sorted(glob.glob(f'{art}/**/verifier/GRADER_FAILED.txt', recursive=True))
+                  if fails:
+                      why = open(fails[-1], errors='ignore').readline().strip()
+                      logs = glob.glob(f'{art}/**/verifier/grade.failed.json', recursive=True)
+                      try:
+                          err = json.load(open(logs[0]))['judge_call_log'][0].get('error', '')
+                          why += f' ({err[:80]})'
+                      except Exception:
+                          pass
+                      why = f'{len(fails)} grading tries failed: {why}'
+                  else:
+                      why = 'no reward found: see the job log'
+              tasks[tid] = (reward, why)
+          for tid, (r, why) in tasks.items():
+              print(f"| {tid} | {r if r is not None else 'NO SCORE: ' + why.replace('|', '/')} |")
+          vals = [r for r, _ in tasks.values() if r is not None]
+          if vals:
+              print(f"| **mean of {len(vals)} scored task(s), {len(tasks) - len(vals)} unscored** | **{sum(vals)/len(vals):.4f}** |")
+          if not tasks:
+              print("| no task results found | check the run log |")
           PY

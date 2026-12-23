@@ -171,8 +171,41 @@ def plain_text(p):
     return raw.decode("utf-8", errors="replace"), {}
 
 
+def old_office_text(p, ext):
+    # Stress test: .xls/.doc/.msg (old binary Office/Outlook) were listed as
+    # "binary" with no text, so an agent would skip a load list or an RFI
+    # reply. Use xlrd for .xls when it is installed; otherwise pull the readable
+    # strings (ASCII and UTF-16) out of the file: rough, but searchable.
+    if ext == ".xls":
+        try:
+            import xlrd
+            wb = xlrd.open_workbook(p)
+            out = []
+            for sh in wb.sheets():
+                out.append("[sheet %s]" % sh.name)
+                for r in range(min(sh.nrows, 5000)):
+                    out.append(" | ".join(str(c) for c in sh.row_values(r)))
+            return "\n".join(out), {"format": "xls"}
+        except Exception:
+            pass
+    data = open(p, "rb").read()[:20_000_000]
+    runs = re.findall(rb"[\x20-\x7e\t]{6,}", data)
+    runs += [m.decode("utf-16-le", "ignore").encode() for m in re.findall(rb"(?:[\x20-\x7e]\x00){6,}", data)]
+    seen, lines = set(), []
+    for r in runs:
+        t = r.decode("latin-1").strip()
+        if t and t not in seen and re.search(r"[A-Za-z]{3}", t):
+            seen.add(t)
+            lines.append(t)
+    if not lines:
+        return None, {}
+    return "\n".join(lines), {"rough": "strings from an old binary format: order and tables may be lost"}
+
+
 def convert(p, rel):
     ext = os.path.splitext(p)[1].lower()
+    if ext in (".xls", ".doc", ".msg", ".ppt"):
+        return old_office_text(p, ext)
     if ext == ".docx":
         return docx_text(p)
     if ext in (".xlsx", ".xlsm"):

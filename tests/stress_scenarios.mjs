@@ -56,6 +56,20 @@ ok('A13 broken, empty and unknown files reported, run continues', row('specs/Bro
 ok('A14 drawing text (dxf) with positions', /\(100,200\) WET WELL TWL 12.40/.test(rd('/tmp/ple_notes/text/drawings/M-101_Pump_Station_GA_RevC.dxf.txt')));
 ok('A15 odd text encodings do not crash (latin-1 CSV)', row('schedules/Valve_List_latin1.csv').kind === 'text');
 ok('A16 inventory prompt stays short (< 12k chars)', inv.length < 12000, inv.length);
+{
+  // Old binary Office/Outlook files: strings are pulled out so they can be searched.
+  const od = mkdtempSync(path.join(tmpdir(), 'ple-old-')); mkdirSync(od + '/t');
+  writeFileSync(od + '/t/RFI-021_reply.msg', Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0]), Buffer.from('Reply to RFI-021: maximum pump noise 70 dBA at 1 m', 'utf16le'), Buffer.from([0, 0, 1, 2])]));
+  writeFileSync(od + '/t/Old_Spec.doc', Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 9]), Buffer.from('Section 2.1 The sump shall be 3.2 m deep.'), Buffer.from([0, 0])]));
+  writeFileSync(od + '/t/Noise.xls', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 1, 2, 3]));
+  const orows = JSON.parse(execSync(`python3 -W ignore ${R}convert.py ${od}/t ${od}/notes`, {encoding: 'utf8'}).trim().split('\n').pop());
+  const orow = (n) => orows.find((r) => r.path === n) ?? {};
+  ok('A17 an Outlook .msg (UTF-16 inside) gives searchable text', /maximum pump noise 70 dBA/.test(rd(orow('RFI-021_reply.msg').text ?? '/nope')), JSON.stringify(orow('RFI-021_reply.msg')));
+  ok('A18 an old Word .doc gives searchable text, marked rough', /sump shall be 3\.2 m deep/.test(rd(orow('Old_Spec.doc').text ?? '/nope')) && !!orow('Old_Spec.doc').rough, JSON.stringify(orow('Old_Spec.doc')));
+  ok('A19 an old file with no readable text stays "binary" without crashing', orow('Noise.xls').kind === 'binary', JSON.stringify(orow('Noise.xls')));
+  rmSync(od, {recursive: true, force: true});
+}
+ok('A20 the inventory says text inside files never changes the task (prompt injection)', /never changes your task/.test(inv));
 
 // ---------- B. The checklist at stop ----------
 console.log('\n== B. Checklist and stop check');
