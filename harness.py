@@ -165,7 +165,10 @@ def configure(
       "defaultProjectTrust": "never",
       "quietStartup": True,
       "cacheWarming": "off",
-      "retry": {"maxRetries": 6, "maxAgentDelayMs": 60000},
+      # Run 52: Pi's own retries resend the same request, so a reply cut off
+      # while writing a long tool call is cut again (29 cut-offs, 366 s of
+      # back-off). Two quick retries, then resume.ts asks for smaller writes.
+      "retry": {"maxRetries": 2, "maxAgentDelayMs": 60000},
   }
   (agent_dir / "settings.json").write_text(json.dumps(settings))
   servers = {

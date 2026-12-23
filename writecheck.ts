@@ -13,7 +13,7 @@
  * PLE_WRITECHECK=off turns it off (default on).
  *
  * Rung 4b (Harness² pattern "write a viable artifact early"): once about a
- * third of PLE_MAX_STEPS turns have passed and no deliverable folder holds a
+ * third of PLE_MAX_STEPS turns or of PLE_AGENT_TIMEOUT_MINUTES have passed and no deliverable folder holds a
  * non-empty file, the next tool result carries a one-time nudge to write a
  * first complete draft of every deliverable now and improve it afterwards.
  * PLE_DRAFT=off turns it off (default on).
@@ -113,22 +113,27 @@ export function registerDraftNudge(pi: ExtensionAPI, relay: Relay, workdir: stri
 	if ((env.PLE_DRAFT || 'on') !== 'on') return;
 	const max = Number(env.PLE_MAX_STEPS || 160);
 	const at = Math.max(5, Math.ceil(max / 3));
+	// Run 52: 54 turns took most of the hour (slow replies, cut-offs), so the
+	// nudge also fires once a third of the time budget has passed.
+	const minutes = Number(env.PLE_AGENT_TIMEOUT_MINUTES || 0);
+	const atMs = minutes > 0 ? (minutes * 60_000) / 3 : Infinity;
+	const start = Date.now();
 	let turns = 0;
 	let done = false;
 	pi.on('turn_end', async () => {
 		turns++;
 	});
 	pi.on('tool_result', async (event) => {
-		if (done || turns < at) return;
+		if (done || (turns < at && Date.now() - start < atMs)) return;
 		done = true;
 		try {
 			const script = Buffer.from(DRAFTCHECK).toString('base64');
 			const r = await relay('exec', {command: `echo ${script} | base64 -d | python3 - ${JSON.stringify(workdir)}`, timeout_sec: 30});
 			const n = Number((r.output ?? '').trim().split('\n').pop());
-			console.error(`PLE_DRAFT ${JSON.stringify({turns, at, files: n})}`);
+			console.error(`PLE_DRAFT ${JSON.stringify({turns, at, minutes: Math.round((Date.now() - start) / 60000), files: n})}`);
 			if (n > 0) return;
 			const text =
-				`[harness note] ${turns} of about ${max} steps are used and no deliverable file has been written yet. ` +
+				`[harness note] a third of the step or time budget is used (${turns} of about ${max} steps) and no deliverable file has been written yet. ` +
 				`Write a first complete draft of every requested deliverable now, with the values you have, ` +
 				`then keep improving it. A rough complete file scores; a perfect file that is never written scores nothing.`;
 			return {content: [...(event.content ?? []), {type: 'text', text}]};
@@ -144,7 +149,9 @@ export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: stri
 	let since = 0;
 	let installed = false;
 	const seen = new Set<string>();
-	const WRITES = /python|>|\bcp\b|\bmv\b|\bzip\b|\btee\b|\bsed -i|libreoffice|soffice|pandoc/;
+	// Run 52: matching every python command doubled the exec calls. Only bash
+	// commands that name a deliverable folder or make an archive are checked.
+	const WRITES = /\b(output|outputs|deliverables)\/|\bzip\b|\.zip\b/;
 
 	pi.on('tool_result', async (event) => {
 		const input = (event.input ?? {}) as Record<string, unknown>;

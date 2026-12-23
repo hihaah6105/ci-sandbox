@@ -102,7 +102,9 @@ ok('reads are not checked (rung 4a)', !r);
 execSync(`python3 -c "import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.append(['a','b']); ws.append([1,'=A2*2']); wb.save('${WD}/output/sizing.xlsx')"`);
 writeFileSync(WD + '/output/summary.json', '{"total": 0, "items": []}');
 writeFileSync(WD + '/output/bad.docx', 'not a zip');
-r = await fire2({toolName: 'bash', input: {command: 'python3 make.py'}, content: []});
+r = await fire2({toolName: 'bash', input: {command: 'python3 x.py --in notes.txt'}, content: []});
+ok('bash without a deliverable path is not checked (run 52)', !r);
+r = await fire2({toolName: 'bash', input: {command: 'python3 make.py output/sizing.xlsx'}, content: []});
 const t6 = textOf(r);
 ok('xlsx formula with no saved value flagged (rung 4c)', /sizing\.xlsx has 1 formula cell/.test(t6));
 ok('empty JSON and broken docx flagged (rung 4a)', /summary\.json holds only empty/.test(t6) && /bad\.docx is not a valid docx/.test(t6));
@@ -124,6 +126,12 @@ const p8h = {}; registerDraftNudge({on: (e, h) => (p8h[e] ??= []).push(h)}, rela
 for (let i = 0; i < 6; i++) for (const h of p8h.turn_end) await h({});
 let r8; for (const h of p8h.tool_result) r8 = await h({toolName: 'read', input: {}, content: []});
 ok('no nudge when a deliverable exists (rung 4b)', !r8);
+
+const WD9 = mkdtempSync(path.join(tmpdir(), 'ple-draft-')); mkdirSync(WD9 + '/output');
+const p9h = {}; registerDraftNudge({on: (e, h) => (p9h[e] ??= []).push(h)}, relay, WD9, {PLE_MAX_STEPS: '160', PLE_AGENT_TIMEOUT_MINUTES: '0.0003'});
+execSync('sleep 0.1');
+let r9; for (const h of p9h.tool_result) r9 = await h({toolName: 'read', input: {}, content: []});
+ok('nudge after a third of the time budget (run 52)', /first complete draft/.test(textOf(r9)));
 
 console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
 process.exit(failed ? 1 : 0);
