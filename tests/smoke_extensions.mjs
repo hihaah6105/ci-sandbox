@@ -114,7 +114,7 @@ ok('same problem not repeated (rung 4a)', !r);
 r = await fire2({toolName: 'read', input: {path: WD + '/output/flow_calc.csv'}, content: []});
 ok('reads are not checked (rung 4a)', !r);
 execSync(`python3 -c "import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.append(['a','b']); ws.append([1,'=A2*2']); wb.save('${WD}/output/sizing.xlsx')"`);
-writeFileSync(WD + '/output/summary.json', '{"total": 0, "items": []}');
+writeFileSync(WD + '/output/summary.json', '{"total": null, "items": []}');
 writeFileSync(WD + '/output/bad.docx', 'not a zip');
 r = await fire2({toolName: 'bash', input: {command: 'python3 x.py --in notes.txt'}, content: []});
 ok('bash without a deliverable path is not checked (run 52)', !r);

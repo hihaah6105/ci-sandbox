@@ -42,6 +42,15 @@ node --experimental-strip-types tests/smoke_extensions.mjs
 ```
 Fakes the agent and runs every hook on a temp task: no model, no network.
 
+```
+node --experimental-strip-types tests/stress_scenarios.mjs
+```
+44 stress scenarios on a deliberately messy task folder built by
+`tests/make_messy_task.py` (revisions Rev9/Rev10, a cancelled standard, scans,
+formulas with no saved value, slides, e-mail, photos, nested zips, broken
+files, documents with and without ID numbers). Needs python-docx, openpyxl,
+pymupdf, ezdxf and pillow, as the task image has.
+
 ## Dev runs
 
 `.github/workflows/ple-dev-run.yml` (manual) runs chosen tasks with a chosen

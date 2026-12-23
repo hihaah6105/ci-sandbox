@@ -16,7 +16,10 @@ TEXT, PAGES = os.path.join(OUT, "text"), os.path.join(OUT, "pages")
 SKIP_DIRS = {"output", ".git", "__pycache__"}
 MAX_TEXT = 2_000_000  # chars written per file
 SCAN_CHARS = 40  # a PDF page with fewer text chars than this is treated as a scan
-FLAG = re.compile(r"superseded|cancel+ed|obsolete|void|withdrawn|draft|preliminary|not for construction", re.I)
+# Whole words only (stress test: "Collision_Avoidance" was flagged void and
+# "Drafting_Standards" draft).
+FLAG = re.compile(r"(?<![a-z])(superseded|cancel+ed|obsolete|void|withdrawn|draft|preliminary|not[ _-]for[ _-]construction)(?![a-z])", re.I)
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp")
 REV = re.compile(r"(?:^|[_\-\s])rev\.?[_\-\s]?([A-Z0-9]{1,3})(?=$|[_\-\s.])", re.I)
 
 
@@ -34,15 +37,27 @@ def docx_text(p):
 def xlsx_text(p):
     import openpyxl
     wb = openpyxl.load_workbook(p, data_only=True, read_only=True)
-    parts, sheets = [], []
-    for ws in wb.worksheets:
+    # Stress test: a formula with no saved value read as a blank cell, so the
+    # agent never saw it. Show the formula instead, and count such cells.
+    wf = openpyxl.load_workbook(p, data_only=False, read_only=True)
+    parts, sheets, unsaved = [], [], 0
+    for ws, fs in zip(wb.worksheets, wf.worksheets):
         sheets.append(ws.title)
         parts.append(f"\n[sheet {ws.title}]")
-        for row in ws.iter_rows(values_only=True):
-            if any(v is not None and str(v).strip() for v in row):
-                parts.append(" | ".join("" if v is None else str(v) for v in row))
-    # Formulas are lost with data_only; note cells that are formulas without a cached value.
-    return "\n".join(parts), {"sheets": sheets}
+        for row, frow in zip(ws.iter_rows(values_only=True), fs.iter_rows(values_only=True)):
+            cells = []
+            for v, f in zip(row, frow):
+                if v is None and isinstance(f, str) and f.startswith("="):
+                    unsaved += 1
+                    cells.append(f"{f} (formula, no saved value)")
+                else:
+                    cells.append("" if v is None else str(v))
+            if any(c.strip() for c in cells):
+                parts.append(" | ".join(cells))
+    info = {"sheets": sheets}
+    if unsaved:
+        info["unsaved_formulas"] = unsaved
+    return "\n".join(parts), info
 
 
 def pdf_text(p, rel):
@@ -56,7 +71,9 @@ def pdf_text(p, rel):
     for i, page in enumerate(doc):
         t = page.get_text()
         parts.append(f"\n[page {i + 1}]\n{t}")
-        if len(t.strip()) < SCAN_CHARS:
+        # Stress test: a short typed page (a cover, one line) was called a scan.
+        # A scan has little text AND an image, or no text at all.
+        if len(t.strip()) < SCAN_CHARS and (not t.strip() or page.get_images()):
             scanned.append(i + 1)
             if len(pngs) < 6:  # render the first few scanned pages so an image-capable model can look
                 os.makedirs(PAGES, exist_ok=True)
@@ -85,6 +102,69 @@ def dxf_text(p):
     return head + "\n".join(texts), {"layers": len(layers)}
 
 
+def pptx_text(p):
+    with zipfile.ZipFile(p) as z:
+        slides = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                        key=lambda n: int(re.search(r"(\d+)", n.rsplit("/", 1)[1]).group(1)))
+        parts = []
+        for i, n in enumerate(slides):
+            xml = z.read(n).decode("utf8", "ignore")
+            parts.append(f"\n[slide {i + 1}]\n" + "\n".join(re.findall(r"<a:t>([^<]*)</a:t>", xml)))
+    return "\n".join(parts), {"slides": len(slides)}
+
+
+def eml_text(p):
+    import email
+    from email import policy
+    with open(p, "rb") as f:
+        m = email.message_from_binary_file(f, policy=policy.default)
+    head = "\n".join(f"{k}: {m[k]}" for k in ("From", "To", "Date", "Subject") if m[k])
+    body = m.get_body(preferencelist=("plain", "html"))
+    text = body.get_content() if body else ""
+    atts = [a.get_filename() for a in m.iter_attachments() if a.get_filename()]
+    return head + "\n\n" + text + ("\n[attachments] " + ", ".join(atts) if atts else ""), {}
+
+
+def image_info(p, rel):
+    # Stress test: photos and scanned images were listed as "binary" with no
+    # hint that an image-capable model can open them. TIFF is converted to PNG.
+    png = p
+    if p.lower().endswith((".tif", ".tiff", ".bmp", ".webp")):
+        try:
+            from PIL import Image
+            os.makedirs(PAGES, exist_ok=True)
+            png = os.path.join(PAGES, rel.replace("/", "__") + ".png")
+            Image.open(p).convert("RGB").save(png)
+        except Exception:
+            png = p
+    return None, {"page_images": [png], "image": True}
+
+
+def zip_members(p, rel, rows, depth=0):
+    # Stress test: a requirement inside a zipped report was invisible (only
+    # member names were listed). Members are unpacked to a scratch folder and
+    # converted like any other file; nested zips one level deep.
+    import tempfile
+    names = []
+    with zipfile.ZipFile(p) as z:
+        infos = [i for i in z.infolist() if not i.is_dir()][:200]
+        total = sum(i.file_size for i in infos)
+        names = [i.filename for i in infos]
+        if total > 200_000_000 or depth > 1:
+            return names
+        tmp = tempfile.mkdtemp(prefix="ple_zip_")
+        for i in infos:
+            name = os.path.normpath(i.filename)
+            if name.startswith("..") or os.path.isabs(name):
+                continue
+            dst = os.path.join(tmp, name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(i) as src, open(dst, "wb") as out:
+                out.write(src.read())
+            rows.append(one_file(dst, f"{rel}/{name}", rows, depth + 1))
+    return names
+
+
 def plain_text(p):
     with open(p, "rb") as f:
         raw = f.read(MAX_TEXT)
@@ -101,12 +181,58 @@ def convert(p, rel):
         return pdf_text(p, rel)
     if ext == ".dxf":
         return dxf_text(p)
-    if ext in (".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".tex", ".py"):
+    if ext in (".pptx", ".pptm"):
+        return pptx_text(p)
+    if ext == ".eml":
+        return eml_text(p)
+    if ext in IMAGES:
+        return image_info(p, rel)
+    if ext in (".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".tex", ".py", ".log", ".ini", ".cfg"):
         return plain_text(p)
-    if ext == ".zip":
-        with zipfile.ZipFile(p) as z:
-            return "\n".join(z.namelist()), {"zip_members": len(z.namelist())}
     return None, {}
+
+
+def one_file(p, rel, rows, depth=0):
+    name = os.path.basename(p)
+    row = {"path": rel, "bytes": os.path.getsize(p)}
+    m = FLAG.search(name)
+    if m:
+        row["flag"] = m.group(0).lower().replace("_", " ").replace("-", " ")
+    r = REV.search(os.path.splitext(name)[0])
+    if r:
+        row["rev"] = r.group(1).upper()
+    if row["bytes"] == 0:
+        row["kind"] = "empty"
+        return row
+    try:
+        if p.lower().endswith(".zip"):
+            names = zip_members(p, rel, rows, depth)
+            text, info = "\n".join(names), {"zip_members": len(names)}
+        else:
+            text, info = convert(p, rel)
+        row.update(info)
+        if text is None:
+            row["kind"] = "image" if info.get("image") else "binary"
+            row.pop("image", None)
+        else:
+            text = text[:MAX_TEXT]
+            out = os.path.join(TEXT, rel + ".txt")
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+            row["text"] = out
+            row["chars"] = len(text)
+            pages = info.get("pages") or 0
+            sp = info.get("scanned_pages") or []
+            row["kind"] = "scan" if pages and len(sp) == pages else ("part-scan" if sp else "text")
+    except Exception as e:  # noqa: BLE001 - report and continue
+        row["kind"] = "error"
+        row["error"] = f"{type(e).__name__}: {e}"[:200]
+    return row
+
+
+def rev_key(rev):
+    return (0, int(rev)) if rev.isdigit() else (1, rev)
 
 
 def main():
@@ -115,34 +241,7 @@ def main():
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(files):
             p = os.path.join(dirpath, name)
-            rel = os.path.relpath(p, ROOT)
-            row = {"path": rel, "bytes": os.path.getsize(p)}
-            m = FLAG.search(name)
-            if m:
-                row["flag"] = m.group(0).lower()
-            r = REV.search(os.path.splitext(name)[0])
-            if r:
-                row["rev"] = r.group(1).upper()
-            try:
-                text, info = convert(p, rel)
-                row.update(info)
-                if text is None:
-                    row["kind"] = "binary"
-                else:
-                    text = text[:MAX_TEXT]
-                    out = os.path.join(TEXT, rel + ".txt")
-                    os.makedirs(os.path.dirname(out), exist_ok=True)
-                    with open(out, "w", encoding="utf-8") as f:
-                        f.write(text)
-                    row["text"] = out
-                    row["chars"] = len(text)
-                    pages = info.get("pages") or 0
-                    sp = info.get("scanned_pages") or []
-                    row["kind"] = "scan" if pages and len(sp) == pages else ("part-scan" if sp else "text")
-            except Exception as e:  # noqa: BLE001 - report and continue
-                row["kind"] = "error"
-                row["error"] = f"{type(e).__name__}: {e}"[:200]
-            rows.append(row)
+            rows.append(one_file(p, os.path.relpath(p, ROOT), rows))
     # Same document in several revisions: mark all but the highest as older.
     groups = {}
     for row in rows:
@@ -151,11 +250,27 @@ def main():
         groups.setdefault((os.path.dirname(row["path"]), stem), []).append(row)
     for g in groups.values():
         if len(g) > 1:
-            best = max(g, key=lambda r: (r.get("flag") is None, r.get("rev", "")))
+            revs = [r.get("rev", "") for r in g if r.get("rev")]
+            # Stress test: "Rev10" sorted below "Rev9" as text. Numbers compare
+            # as numbers; a mix of letters and numbers (Rev C then Rev 0) is
+            # left unranked, with a note to check which governs.
+            mixed = len({x.isdigit() for x in revs}) > 1
             for r in g:
                 r["versions"] = len(g)
+            if mixed:
+                for r in g:
+                    r.setdefault("flag", "several revisions: check which governs")
+                continue
+            best = max(g, key=lambda r: (r.get("flag") is None, rev_key(r.get("rev", "0"))))
+            for r in g:
                 if r is not best:
                     r.setdefault("flag", "older version")
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        with open(os.path.join(OUT, "inventory.json"), "w") as f:
+            json.dump(rows, f)
+    except OSError:
+        pass
     print(json.dumps(rows))
 
 

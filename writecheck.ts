@@ -28,7 +28,7 @@ EXT = (".csv", ".tsv", ".xlsx", ".json", ".docx", ".zip", ".md", ".txt", ".dxf")
 def empty_json(x):
     if isinstance(x, dict): return all(empty_json(v) for v in x.values())
     if isinstance(x, list): return all(empty_json(v) for v in x)
-    return x in (None, "", 0, 0.0, False)
+    return x is None or x == ""
 def check(name, data):
     low = name.lower()
     if len(data) == 0:
@@ -43,7 +43,7 @@ def check(name, data):
         except Exception as e:
             return "is not valid JSON (%s)" % str(e)[:80]
         if empty_json(x):
-            return "holds only empty or zero values"
+            return "holds only empty values"
     elif low.endswith((".xlsx", ".docx", ".zip")):
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
@@ -72,19 +72,39 @@ def check(name, data):
             if inner:
                 return "contains: " + "; ".join(inner[:5])
     return None
+def checklist_targets(workdir):
+    # Stress test: deliverables outside an output folder (a memo written to the
+    # task root) were never checked and the draft nudge fired anyway. The write
+    # targets in the agent's own checklist count as deliverables too.
+    try:
+        items = json.load(open("/tmp/ple_notes/checklist.json"))
+        items = items.get("items", []) if isinstance(items, dict) else items
+    except Exception:
+        return set()
+    out = set()
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict) or it.get("kind") != "write":
+            continue
+        t = str(it.get("target") or "").split("::")[0].strip()
+        if not t or "/tmp/" in t:
+            continue
+        out.add(t if t.startswith("/") else os.path.join(workdir, t.lstrip("./")))
+    return out
+extra = checklist_targets(workdir)
 out = []
+seen_paths = set()
 for root, dirs, files in os.walk(workdir):
     if root[len(workdir):].count("/") > 6:
         dirs[:] = []
         continue
     dirs[:] = [d for d in dirs if not d.startswith(".")]
     parts = root.lower().split("/")
-    if not ("output" in parts or "outputs" in parts or "deliverables" in parts):
-        continue
+    in_out = "output" in parts or "outputs" in parts or "deliverables" in parts
     for f in files:
         p = os.path.join(root, f)
-        if not f.lower().endswith(EXT):
+        if not (in_out or p in extra) or not f.lower().endswith(EXT):
             continue
+        seen_paths.add(p)
         try:
             st = os.stat(p)
         except OSError:
@@ -99,8 +119,26 @@ print(json.dumps({"now": time.time(), "problems": out}))
 `;
 
 export const DRAFTCHECK = String.raw`
-import os, sys
-n = 0
+import json, os, sys
+def checklist_targets(workdir):
+    # Stress test: deliverables outside an output folder (a memo written to the
+    # task root) were never checked and the draft nudge fired anyway. The write
+    # targets in the agent's own checklist count as deliverables too.
+    try:
+        items = json.load(open("/tmp/ple_notes/checklist.json"))
+        items = items.get("items", []) if isinstance(items, dict) else items
+    except Exception:
+        return set()
+    out = set()
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict) or it.get("kind") != "write":
+            continue
+        t = str(it.get("target") or "").split("::")[0].strip()
+        if not t or "/tmp/" in t:
+            continue
+        out.add(t if t.startswith("/") else os.path.join(workdir, t.lstrip("./")))
+    return out
+n = sum(1 for p in checklist_targets(sys.argv[1]) if os.path.isfile(p) and os.path.getsize(p) > 0)
 for root, dirs, files in os.walk(sys.argv[1]):
     dirs[:] = [d for d in dirs if not d.startswith(".")]
     parts = root.lower().split("/")

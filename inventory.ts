@@ -29,6 +29,8 @@ export interface Row {
 	page_images?: string[];
 	versions?: number;
 	error?: string;
+	unsaved_formulas?: number;
+	slides?: number;
 }
 
 export const OUT_DIR = '/tmp/ple_notes';
@@ -46,6 +48,7 @@ export function inventoryText(rows: Row[], root: string): string {
 		if (r.chars !== undefined) bits.push(`${size(r.chars)} chars`);
 		if (r.pages) bits.push(`${r.pages} p`);
 		if (r.scanned_pages?.length && r.kind === 'part-scan') bits.push(`scanned pages ${r.scanned_pages.slice(0, 8).join(',')}`);
+		if (r.unsaved_formulas) bits.push(`${r.unsaved_formulas} formulas with no saved value (shown as formulas)`);
 		if (r.rev) bits.push(`rev ${r.rev}`);
 		if (r.flag) bits.push(`[${r.flag}]`);
 		if (r.page_images?.length) bits.push(`image: ${r.page_images[0]}${r.page_images.length > 1 ? ` (+${r.page_images.length - 1})` : ''}`);
@@ -61,7 +64,8 @@ Project file inventory (made by the harness before you started, from ${root}):
 - A text copy of every file is at ${OUT_DIR}/text/<same relative path>.txt: docx paragraphs and tables, xlsx sheets as rows "a | b | c", pdf text by [page n], dxf text entities with their x,y. These are exact extractions, not summaries; use them instead of writing your own parsers. The original files are unchanged.
 - ${big} file(s) are over ${size(BIG)} characters: search them with grep -n and read only the sections you need.
 - ${scans} file(s) are scans with no text layer, and no OCR engine is installed: do not try to build one. If you can view images, open the page image listed; otherwise record what is missing and carry on.
-- Files marked older version, superseded or cancelled exist beside a newer one: check which revision governs before using numbers from them.
+- Files marked older version, superseded or cancelled exist beside a newer one: check which revision governs before using numbers from them. "several revisions" means the revision order could not be told from the names.
+- Files of kind image (photos, scanned sheets) are not converted: if you can view images, open the path listed. Zip archives are unpacked: their members are listed as <archive>/<member>.
 ${lines.join('\n')}`;
 }
 

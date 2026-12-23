@@ -221,8 +221,9 @@ def nums(s):
         try: out.append(float(m.replace(",", "")))
         except ValueError: pass
     return out
-def thin_reason(path, text):
+def thin_reason(path, text, data=None):
     low = path.lower()
+    src = io.BytesIO(data) if data is not None else path
     if low.endswith((".csv", ".tsv")):
         rows = [r for r in text.splitlines() if r.strip(" ,\t")]
         if len(rows) < 2:
@@ -232,15 +233,17 @@ def thin_reason(path, text):
             data = json.loads(text)
         except Exception:
             return None
+        # Stress test: {"exceedances": 0, "pass": false} is a real answer, so
+        # zero and false count as filled; only nulls, "" and empty lists do not.
         def filled(x):
             if isinstance(x, dict): return any(filled(v) for v in x.values())
             if isinstance(x, list): return any(filled(v) for v in x)
-            return x not in (None, "", 0, 0.0, False)
+            return x is not None and x != ""
         if not filled(data):
-            return "holds only empty or zero values"
+            return "holds only empty values"
     elif low.endswith(".xlsx"):
         try:
-            z = zipfile.ZipFile(path)
+            z = zipfile.ZipFile(src)
             sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml")]
             xml = [z.read(n).decode("utf8", "ignore") for n in sheets]
             if sheets and max(len(re.findall(r"<row[ >]", x)) for x in xml) < 2:
@@ -253,7 +256,7 @@ def thin_reason(path, text):
             return None
     elif low.endswith(".docx"):
         try:
-            body = zipfile.ZipFile(path).read("word/document.xml").decode("utf8", "ignore")
+            body = zipfile.ZipFile(src).read("word/document.xml").decode("utf8", "ignore")
         except Exception:
             return None
         if len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()) < 300:
@@ -285,6 +288,9 @@ res = {}
 for it in req["items"]:
     iid, kind = it.get("id"), it.get("kind")
     target = (it.get("target") or "").strip()
+    # Stress test: an answer given in the final message has no file to check.
+    if kind == "answer" and not re.search(r"[/\\]|\.[A-Za-z0-9]{2,5}($|::)", target):
+        continue
     if not target:
         res[iid] = "no target path given"; continue
     path = resolve(target.split("::")[0])
@@ -294,7 +300,26 @@ for it in req["items"]:
     if st.st_size == 0:
         res[iid] = "target file %s is empty" % target; continue
     data = open(path, "rb").read()
-    text = "" if path.lower().endswith(".pdf") else text_of(data)
+    # Stress test: "output/submission.zip::constraint_register.csv" was checked
+    # as the whole zip, so a header-only member passed. Check the member.
+    member = target.split("::", 1)[1].strip() if "::" in target else ""
+    if member:
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            hit = [n for n in z.namelist() if n == member or n.endswith("/" + member.lstrip("./"))]
+        except Exception:
+            hit = None
+        if hit is None:
+            res[iid] = "target file %s is not a readable zip" % target.split("::")[0]; continue
+        if not hit:
+            res[iid] = "%s is not inside %s" % (member, target.split("::")[0]); continue
+        data = z.read(hit[0])
+        path_kind = hit[0]
+        if not data:
+            res[iid] = "target file %s is empty" % target; continue
+    else:
+        path_kind = path
+    text = "" if path_kind.lower().endswith(".pdf") else text_of(data)
     low = text.lower()
     if kind == "write":
         if st.st_mtime < since - 5:
@@ -304,7 +329,7 @@ for it in req["items"]:
             res[iid] = "target file %s still contains placeholder text '%s'" % (target, m.group(0)); continue
         # Rung 2.3 (run 51): header-only tables, empty JSON and one-line
         # write-ups passed as done.
-        thin = thin_reason(path, text)
+        thin = thin_reason(path_kind, text, data)
         if thin:
             res[iid] = "target file %s %s" % (target, thin); continue
         where = (it.get("where") or "").strip().lower()
@@ -324,6 +349,8 @@ for it in req["items"]:
         want = nums(ev)
         if want:
             have = nums(text)
+            # Stress test: "3%" in the evidence and 0.03 in a sheet are the same value.
+            want = want + [w / 100 for w in want] + [w * 100 for w in want]
             if not any(any(abs(h - w) <= max(1e-9, 1e-3 * abs(w)) for h in have) for w in want):
                 res[iid] = "none of the numbers in its evidence (%s) appear in %s" % (ev[:80], target)
         # Rung 2.1 (run 50): prose evidence is a description, not a quote, so it
@@ -359,8 +386,26 @@ def doc_keys(p):
         if re.search(r"\d", two) or len(two) >= 8:
             keys.add(two)
     return {k for k in keys if len(k) >= 3}
+# Stress test: a cancelled standard and an older revision were counted as
+# documents the register must cite. Flags come from the inventory (the same
+# whole-word rule and revision order as convert.py).
+FLAGWORD = re.compile(r"(?<![a-z])(superseded|cancel+ed|obsolete|void|withdrawn|not[ _-]for[ _-]construction)(?![a-z])", re.I)
+try:
+    INV = {r["path"]: r.get("flag", "") for r in json.load(open("/tmp/ple_notes/inventory.json"))}
+except Exception:
+    INV = {}
+def flagged(p):
+    if FLAGWORD.search(os.path.basename(p)):
+        return True
+    rel = p.split("/tmp/ple_notes/text/", 1)[1][:-4] if "/tmp/ple_notes/text/" in p else None
+    for path, flag in INV.items():
+        if flag and flag != "several revisions: check which governs" and (rel == path or (rel is None and p.endswith("/" + path))):
+            return True
+    return False
 def is_source(p):
     low = p.lower()
+    if flagged(p):
+        return False
     if "/output/" in low or low.endswith("task.md") or "checklist" in low or low.endswith("notes.md"):
         return False
     if low.startswith("/tmp/") and "/ple_notes/text/" not in low and "/ple_notes/pages/" not in low:
@@ -490,6 +535,24 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
 	const log: string[] = [];
+	let brief: string | undefined;
+	// The brief files the instruction names (task.md and similar), read once.
+	const readBrief = async (): Promise<string> => {
+		const named = [...new Set([...instruction.matchAll(/[\w./-]+\.(?:md|txt)\b/g)].map((m) => m[0]))].slice(0, 6);
+		const py =
+			`import os,sys\nw=sys.argv[1]\nnames=sys.argv[2:]\nout=[]\n` +
+			`for root,dirs,files in os.walk(w):\n` +
+			`    if root[len(w):].count('/')>3: dirs[:]=[]; continue\n` +
+			`    dirs[:]=[d for d in dirs if not d.startswith('.') and d not in ('output','outputs')]\n` +
+			`    for f in files:\n` +
+			`        full=os.path.join(root,f)\n` +
+			`        if f.lower() in ('task.md','brief.md','readme.md') or any(full.endswith('/'+n.lstrip('./')) or full==n for n in names):\n` +
+			`            out.append(open(full,errors='ignore').read()[:100000])\n` +
+			`print('\\n'.join(out)[:200000])\n`;
+		const b64 = Buffer.from(py).toString('base64');
+		const args = named.map((n) => JSON.stringify(n)).join(' ');
+		return exec(`echo ${b64} | base64 -d | python3 - ${JSON.stringify(workdir)} ${args}`).catch(() => '');
+	};
 
 	const readChecklist = async (): Promise<string | undefined> => {
 		try {
@@ -594,7 +657,10 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			const items = parsed.items;
 			problems.push(...shapeProblems(items));
 			for (const it of openItems(items)) problems.push(`${it.id}: still open (${(it.quote ?? '').slice(0, 80)}).`);
-			const checks = [...quoteProblems(items, instruction), ...(await verifyItems(items))];
+			// Stress test: PLE prompts say "read task.md first", so the asks are
+			// in task.md. Quotes from it were called "not in the instruction".
+			if (brief === undefined) brief = await readBrief();
+			const checks = [...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items))];
 			if (frozen) {
 				const ids = new Set(items.map((it) => it.id));
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
