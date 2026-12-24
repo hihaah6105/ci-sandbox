@@ -395,7 +395,7 @@ jobs:
           # found (PLE_CHECKLIST). These go to the agent's stderr, which is only
           # in the artifact zip otherwise. Run 39 needed a manual download.
           echo "===== stop reasons and checklist reports ====="
-          grep -h -E "PLE_STOP|PLE_CHECKLIST|PLE_CONSIST|PLE_WRITECHECK|PLE_REVIEW|PLE_INVENTORY|PLE_RESUME|PLE_PACER|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
+          grep -h -E "PLE_STOP|PLE_CHECKLIST|PLE_AUDIT|PLE_CONSIST|PLE_WRITECHECK|PLE_REVIEW|PLE_INVENTORY|PLE_RESUME|PLE_PACER|model error|auto_retry" runs/*/attempt*/jobs/*/*/agent/*.txt 2>/dev/null | cut -c1-1500 || echo "(none)"
           echo
           # The evaluator already records every tool call in trajectory.json.
           # Summarise it rather than dumping 220 KB of JSON into the log.

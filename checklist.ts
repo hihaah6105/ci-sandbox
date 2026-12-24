@@ -34,6 +34,7 @@ export interface Item {
 }
 
 export const NOTES_DIR = '/tmp/ple_notes';
+export const AUDIT = `${NOTES_DIR}/audit.py`;
 export const CHECKLIST = `${NOTES_DIR}/checklist.json`;
 const KINDS = ['read', 'compute', 'write', 'answer'];
 const STATUSES = ['open', 'done', 'cannot_do'];
@@ -678,6 +679,60 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		}
 	};
 
+	// Run 60: every file was in place and the checklist passed, so the model
+	// stopped after 29 of its 90 minutes while every graded item still broke a
+	// hard requirement. With time left, one more pass: the model writes a script
+	// that re-reads its own deliverables and tests them against every
+	// requirement it collected, printing PASS or FAIL per check. The harness runs
+	// that script at each later stop and sends FAIL lines back. Nothing here
+	// knows a task, a requirement or a value.
+	const auditOn = mode === 'verify' && (env.PLE_AUDIT || 'on') === 'on';
+	const auditRounds = Number(env.PLE_AUDIT_ROUNDS ?? 2);
+	const auditMinutes = Number(env.PLE_AGENT_TIMEOUT_MINUTES || 0);
+	const auditMaxSteps = Number(env.PLE_MAX_STEPS || 160);
+	const started = Date.now();
+	let auditAsked = false;
+	let auditFails = 0;
+	/** Share of the time (or, with no time cap, step) budget still unused. */
+	const left = (): number =>
+		auditMinutes > 0 ? 1 - (Date.now() - started) / (auditMinutes * 60_000) : 1 - turns / auditMaxSteps;
+	const auditSendBack = (content: string) => ({
+		entries: [{type: 'custom_message' as const, customType: 'ple-checklist', content, display: true}],
+		continue: true,
+	});
+	const audit = async () => {
+		if (!auditOn) return;
+		const share = left();
+		if (!auditAsked) {
+			if (share < 0.3) return;
+			auditAsked = true;
+			console.error(`PLE_AUDIT asked ${JSON.stringify({left: Math.round(share * 100) / 100})}`);
+			return auditSendBack(
+				`Your files are in place and the checklist is complete, and about ${Math.round(share * 100)}% of your time is still unused. ` +
+				`Use it to find your own mistakes before you stop. Write ${AUDIT} : a Python script that opens your deliverable files as they are on disk ` +
+				`(inside the zip too, if you submit one) and tests every row or value against every requirement, limit and rule you collected ` +
+				`(your constraint register, checklist and notes): each limit a value must meet, each value that must be recomputed from the inputs ` +
+				`and agree with what you wrote, and each total or cross-reference between files. Print one line per check, starting with PASS or FAIL, ` +
+				`naming the requirement, its source document and the values compared. Run it, fix every FAIL in the deliverables themselves ` +
+				`(not by loosening the check), run it again, then stop. The harness runs it again when you stop.`,
+			);
+		}
+		const raw = await exec(`test -f ${AUDIT} && timeout 100 python3 ${AUDIT} 2>&1 | tail -c 20000; echo "__exit=$?"`).catch(() => '');
+		const lines = raw.split('\n');
+		const pass = lines.filter((l) => /^\s*PASS\b/.test(l)).length;
+		const fails = lines.filter((l) => /^\s*FAIL\b/.test(l));
+		const crashed = /Traceback \(most recent call last\)/.test(raw);
+		console.error(`PLE_AUDIT run ${JSON.stringify({pass, fail: fails.length, crashed, left: Math.round(share * 100) / 100})}`);
+		if ((fails.length === 0 && pass > 0 && !crashed) || auditFails >= auditRounds || share < 0.1) return;
+		auditFails += 1;
+		const why = !raw.includes('PASS') && !fails.length && !crashed
+			? `${AUDIT} is missing or printed no PASS or FAIL lines. Write it as described, run it, and fix what it finds.`
+			: crashed
+			? `${AUDIT} crashed:\n${raw.slice(-1500)}\nFix the script so it runs, then fix every FAIL it reports.`
+			: `${AUDIT} reports ${fails.length} FAIL line(s) (and ${pass} PASS). Fix each one in the deliverable files, not in the check, then run it again:\n- ${fails.slice(0, 12).map((l) => l.trim().slice(0, 300)).join('\n- ')}`;
+		return auditSendBack(`You stopped, but your own requirement check does not pass (audit ${auditFails} of ${auditRounds}). Your next reply must call a tool. ${why}`);
+	};
+
 	pi.on('agent_before_settle', async (event) => {
 		if (event.outcome !== 'completed') return;
 		const missing = await missingOutputs();
@@ -718,7 +773,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		}
 		console.error(`PLE_CHECKLIST report ${JSON.stringify(report)}`);
 		const blocking = mode === 'verify' ? problems : problems.filter((p) => !p.startsWith('[logged only]'));
-		if (blocking.length === 0 || sendbacks >= maxSendbacks) return;
+		if (blocking.length === 0) return audit();
+		if (sendbacks >= maxSendbacks) return;
 		sendbacks += 1;
 		// Runs 38/39: models answered long send-backs with text only. Lead with
 		// one concrete next action and keep the list short.

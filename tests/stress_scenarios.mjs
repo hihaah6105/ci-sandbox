@@ -260,6 +260,60 @@ console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59
   ok('E17 once the zip is at the graded path, the missing-file problem is gone', !/does not exist \(or is empty\)/.test(st), st);
 }
 
+// ---------- F. Spare time: the self-audit pass (run 60) ----------
+console.log('\n== F. Self-audit when time is left (run 60)');
+{
+  const FW = BASE + '/audit_task'; mkdirSync(FW, {recursive: true});
+  writeFileSync(FW + '/notes.txt', 'Limit: drop at most 3 percent.\n');
+  const PF = `Read ${FW}/notes.txt.`;
+  const setup = (env) => {
+    rmSync('/tmp/ple_notes/audit.py', {force: true});
+    writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'R1', kind: 'read', quote: '', target: FW + '/notes.txt', status: 'done'}]}));
+    const X = mkpi(); registerChecklist(X.pi, relay, FW, {PLE_CONSISTENCY: 'off', ...env});
+    return X;
+  };
+  const stop = async (X) => (await fire(X.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
+  let X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90'});
+  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
+  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
+  let m = await stop(X);
+  ok('F1 clean stop with most of the time left asks for one self-audit script', /Write \/tmp\/ple_notes\/audit\.py/.test(m) && /every requirement, limit and rule you collected/.test(m), m);
+  m = await stop(X);
+  ok('F2 stopping again without writing the script is sent back', /audit\.py is missing or printed no PASS or FAIL lines/.test(m), m);
+  writeFileSync('/tmp/ple_notes/audit.py', 'print("PASS F1 drop 2.1% <= 3% (notes.txt)")\nprint("FAIL F7 drop 4.2% > 3% (notes.txt)")\n');
+  m = await stop(X);
+  ok('F3 FAIL lines from the script are sent back word for word', /reports 1 FAIL line\(s\) \(and 1 PASS\)/.test(m) && /FAIL F7 drop 4\.2% > 3%/.test(m), m);
+  m = await stop(X);
+  ok('F4 the audit send-backs are capped (default 2), then the model may stop', m === '', m);
+  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90'});
+  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
+  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
+  await stop(X);
+  writeFileSync('/tmp/ple_notes/audit.py', 'import json\nraise SystemExit(json.loads("{"))\n');
+  m = await stop(X);
+  ok('F5 a crashing script is sent back with its error', /audit\.py crashed/.test(m) && /JSONDecodeError/.test(m), m);
+  writeFileSync('/tmp/ple_notes/audit.py', 'print("PASS F1 drop 2.1% <= 3% (notes.txt)")\n');
+  m = await stop(X);
+  ok('F6 an all-PASS script lets the model stop', m === '', m);
+  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '0.001'});
+  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
+  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
+  execSync('sleep 0.2');
+  m = await stop(X);
+  ok('F7 no audit when under 30% of the time is left', m === '', m);
+  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90', PLE_AUDIT: 'off'});
+  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
+  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
+  m = await stop(X);
+  ok('F8 PLE_AUDIT=off turns it off', m === '', m);
+  X = setup({PLE_CHECKLIST: 'self', PLE_AGENT_TIMEOUT_MINUTES: '90'});
+  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
+  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
+  m = await stop(X);
+  ok('F9 only the verify mode audits (self mode unchanged)', m === '', m);
+  rmSync('/tmp/ple_notes/audit.py', {force: true});
+}
+
 // ---------- D. Errors and quotas ----------
 console.log('\n== D. Errors and quotas');
 ok('D1 per-day quota stops resuming', quotaStop('{"code":429,"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}'));

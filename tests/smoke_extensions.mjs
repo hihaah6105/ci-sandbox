@@ -77,7 +77,11 @@ rmSync('/tmp/ple_notes/text', {recursive: true, force: true});
 writeFileSync(WD + '/output/constraint_register.csv', 'id,document,requirement\nCR-01,23 25 16,v 5 fps\nCR-02,SI-04,336 h\nCR-03,SI-05,50 gpm\n');
 writeFileSync(WD + '/output/MOP.md', '# MOP\n' + 'Flush, clean, rinse and passivate each circuit. '.repeat(10));
 r = await fire('agent_before_settle', {outcome: 'completed'});
-ok('no send-back when complete', !r);
+ok('complete with time left: one self-audit pass is asked (run 60)', /Write \/tmp\/ple_notes\/audit\.py/.test(r?.entries?.[0]?.content ?? ''), r?.entries?.[0]?.content);
+writeFileSync('/tmp/ple_notes/audit.py', 'print("PASS hold time 336 h (SI-04)")\n');
+r = await fire('agent_before_settle', {outcome: 'completed'});
+ok('no send-back when complete and the audit passes', !r);
+rmSync('/tmp/ple_notes/audit.py', {force: true});
 // 8. run 52: a file name or a vague phrase in "where" is not a false done
 {
   const items8 = [
