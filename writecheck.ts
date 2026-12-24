@@ -22,9 +22,17 @@ import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import type {Relay} from './checklist.ts';
 
 export const WRITECHECK = String.raw`
-import io, json, os, re, sys, time, zipfile
+import base64, io, json, os, re, sys, time, zipfile
 workdir, since = sys.argv[1], float(sys.argv[2])
-EXT = (".csv", ".tsv", ".xlsx", ".json", ".docx", ".zip", ".md", ".txt", ".dxf")
+# Run 59: the instruction asked for <task>/output/submission.zip, the model wrote
+# every file and the zip one folder up, and nothing was checked. The harness now
+# passes the deliverable paths the instruction names and the file just written.
+opts = json.loads(base64.b64decode(sys.argv[3]).decode()) if len(sys.argv) > 3 else {}
+required = [os.path.normpath(p) for p in opts.get("required", [])]
+written = set(os.path.normpath(p) for p in opts.get("written", []))
+outdirs = sorted(set(os.path.dirname(p) for p in required))
+EXT = (".csv", ".tsv", ".xlsx", ".json", ".docx", ".zip", ".md", ".txt", ".dxf", ".pdf")
+REAL = {".xlsx": "openpyxl (or pandas to_excel)", ".docx": "python-docx", ".zip": "zipfile or the zip command"}
 def empty_json(x):
     if isinstance(x, dict): return all(empty_json(v) for v in x.values())
     if isinstance(x, list): return all(empty_json(v) for v in x)
@@ -44,12 +52,31 @@ def check(name, data):
             return "is not valid JSON (%s)" % str(e)[:80]
         if empty_json(x):
             return "holds only empty values"
+    elif low.endswith(".pdf"):
+        if not data.lstrip()[:5].startswith(b"%PDF"):
+            return "is not a real PDF (it does not start with %PDF): write it with a PDF library, not as plain text"
+    elif low.endswith(".dxf"):
+        head = data[:4000].decode("utf8", "ignore")
+        if not data.startswith(b"AutoCAD Binary DXF") and not re.search(r"^\s*0\s*\r?\n\s*SECTION\s*$", head, re.M):
+            return "is not a real DXF drawing (no SECTION header): write it with ezdxf, not as plain text"
+        try:
+            import ezdxf
+            ezdxf.read(io.StringIO(data.decode("utf8", "ignore")))
+        except ImportError:
+            pass
+        except Exception as e:
+            return "is a DXF that ezdxf cannot read (%s)" % str(e)[:80]
     elif low.endswith((".xlsx", ".docx", ".zip")):
+        ext = "." + low.rsplit(".", 1)[-1]
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
             bad = z.testzip()
         except Exception:
-            return "is not a valid %s file (cannot be opened)" % low.rsplit(".", 1)[-1]
+            text = data[:2000]
+            if text and sum(32 <= b < 127 or b in (9, 10, 13) for b in text) > 0.95 * len(text):
+                return ("is not a valid %s file: it is plain text with a %s name, so a reader cannot open it. "
+                        "Write it with %s" % (ext[1:], ext, REAL[ext]))
+            return "is not a valid %s file (cannot be opened)" % ext[1:]
         if bad:
             return "is a damaged archive (%s)" % bad
         if low.endswith(".xlsx"):
@@ -91,29 +118,63 @@ def checklist_targets(workdir):
         out.add(t if t.startswith("/") else os.path.join(workdir, t.lstrip("./")))
     return out
 extra = checklist_targets(workdir)
+NOTES = "/tmp/ple_notes"
 out = []
 seen_paths = set()
-for root, dirs, files in os.walk(workdir):
-    if root[len(workdir):].count("/") > 6:
-        dirs[:] = []
+def under(p, d):
+    return p == d or p.startswith(d.rstrip("/") + "/")
+def location(p):
+    # A deliverable-like file written outside every folder the instruction names.
+    if not outdirs or any(under(p, d) for d in outdirs) or under(p, NOTES):
+        return None
+    if under(p, "/tmp") and not under(workdir, "/tmp"):
+        return None  # scratch space, not a misplaced deliverable
+    same = [r for r in required if os.path.basename(r) == os.path.basename(p)]
+    if same:
+        return ("is not where the instruction asks for it: only %s is graded. Write it there (absolute path)" % same[0])
+    zips = [r for r in required if r.lower().endswith(".zip")]
+    return ("was saved outside %s, the folder the grader reads. If it is a deliverable, save it there%s, "
+            "using the absolute path" % (" or ".join(outdirs), (" and put it in " + zips[0]) if zips else ""))
+# Roots: the working directory, plus the task folder above each output folder and
+# that folder's parent (files directly in it only), where relative paths can land.
+roots = [(workdir, 6)]
+for d in outdirs:
+    task = os.path.dirname(d)
+    roots += [(task, 6), (os.path.dirname(task), 0)]
+for top, depth in roots:
+    if not os.path.isdir(top):
         continue
-    dirs[:] = [d for d in dirs if not d.startswith(".")]
-    parts = root.lower().split("/")
-    in_out = "output" in parts or "outputs" in parts or "deliverables" in parts
-    for f in files:
-        p = os.path.join(root, f)
-        if not (in_out or p in extra) or not f.lower().endswith(EXT):
+    for root, dirs, files in os.walk(top):
+        lvl = root[len(top):].count("/")
+        if lvl > depth:
+            dirs[:] = []
             continue
-        seen_paths.add(p)
-        try:
-            st = os.stat(p)
-        except OSError:
-            continue
-        if st.st_mtime < since:
-            continue
-        prob = check(f, open(p, "rb").read()) if st.st_size < 50_000_000 else None
-        if prob:
-            out.append([os.path.relpath(p, workdir), prob])
+        if lvl == depth:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(root, d) not in ("/proc", "/sys", "/dev", NOTES)]
+        parts = root.lower().split("/")
+        in_out = "output" in parts or "outputs" in parts or "deliverables" in parts or any(under(root, d) for d in outdirs)
+        for f in files:
+            p = os.path.normpath(os.path.join(root, f))
+            if p in seen_paths or not f.lower().endswith(EXT):
+                continue
+            seen_paths.add(p)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            # Inputs are old: outside an output folder only files written since
+            # the run started (or the file just written) are checked.
+            fresh = st.st_mtime >= since and (in_out or p in extra or since > 0)
+            if not (fresh or p in written):
+                continue
+            rel = os.path.relpath(p, workdir) if under(p, workdir) else p
+            prob = check(f, open(p, "rb").read()) if st.st_size < 50_000_000 else None
+            if prob:
+                out.append([rel, prob])
+            loc = location(p)
+            if loc:
+                out.append([rel, loc])
 print(json.dumps({"now": time.time(), "problems": out}))
 
 `;
@@ -181,15 +242,56 @@ export function registerDraftNudge(pi: ExtensionAPI, relay: Relay, workdir: stri
 	});
 }
 
+/**
+ * Run 59: the deliverable paths the instruction names (any path ending in a
+ * deliverable extension inside an output/outputs/deliverables folder), made
+ * absolute. Relative ones resolve against the folder the instruction says the
+ * agent works in ("You are working in `X`"), else the tool working directory.
+ */
+export function requiredOutputs(instruction: string, workdir: string): string[] {
+	const base = instruction.match(/working in `([^`]+)`/i)?.[1] ?? workdir;
+	const re = /(?:^|[\s`'"(])((?:\/|\.\/)?(?:[\w.-]+\/)*(?:output|outputs|deliverables)\/(?:[\w.-]+\/)*[\w.-]+\.(?:zip|xlsx|csv|tsv|json|docx|dxf|pdf|md|txt))(?=$|[\s`'".,;:)])/gi;
+	const out = new Set<string>();
+	for (const m of instruction.matchAll(re)) {
+		const raw = m[1].replace(/^\.\//, '');
+		const abs = raw.startsWith('/') ? raw : `${base.replace(/\/+$/, '')}/${raw}`;
+		out.add(abs.replace(/\/+/g, '/'));
+	}
+	return [...out].slice(0, 12);
+}
+
 export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
 	if ((env.PLE_WRITECHECK || 'on') !== 'on') return;
 	const script = Buffer.from(WRITECHECK).toString('base64');
 	let since = 0;
 	let installed = false;
 	const seen = new Set<string>();
+	let required: string[] = [];
 	// Run 52: matching every python command doubled the exec calls. Only bash
-	// commands that name a deliverable folder or make an archive are checked.
-	const WRITES = /\b(output|outputs|deliverables)\/|\bzip\b|\.zip\b/;
+	// commands that name a deliverable folder, make an archive, or save a file
+	// (redirect or a library save call) are checked.
+	const WRITES = /\b(output|outputs|deliverables)\/|\bzip\b|\.zip\b|>\s*\S+\.(?:csv|tsv|json|md|txt|dxf|xlsx|docx|pdf)\b|\bto_excel\b|\bto_csv\b|\.save(?:as)?\(/;
+
+	let started = false;
+	pi.on('before_agent_start', async (event) => {
+		if (started) return;
+		started = true;
+		required = requiredOutputs(event.prompt ?? '', workdir);
+		// Files already on disk when the run starts are inputs, not writes.
+		try {
+			const r = await relay('exec', {command: 'date +%s', timeout_sec: 15});
+			since = Number((r.output ?? '').trim().split('\n').pop()) || 0;
+		} catch {}
+		if (!required.length) return;
+		const base = (event.prompt ?? '').match(/working in `([^`]+)`/i)?.[1];
+		const rel = base && base.replace(/\/+$/, '') !== workdir.replace(/\/+$/, '')
+			? ` Tool commands start in ${workdir}, not in ${base}, so a relative path like output/x lands in the wrong folder: always use these absolute paths.`
+			: '';
+		console.error(`PLE_WRITECHECK required ${JSON.stringify(required)}`);
+		event.systemPromptOptions.appendSystemPrompt =
+			(event.systemPromptOptions.appendSystemPrompt ?? '') +
+			`\n\nDeliverable paths: the grader reads only ${required.join(', ')}.${rel}`;
+	});
 
 	pi.on('tool_result', async (event) => {
 		const input = (event.input ?? {}) as Record<string, unknown>;
@@ -199,8 +301,11 @@ export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: stri
 		if (!maybeWrote) return;
 		try {
 			const install = installed ? '' : `echo ${script} | base64 -d > /tmp/ple_writecheck.py && `;
+			const path = typeof input.path === 'string' ? input.path : '';
+			const written = path && (name === 'write' || name === 'edit') ? [path.startsWith('/') ? path : `${workdir.replace(/\/+$/, '')}/${path}`] : [];
+			const opts = Buffer.from(JSON.stringify({required, written})).toString('base64');
 			const r = await relay('exec', {
-				command: `${install}python3 /tmp/ple_writecheck.py ${JSON.stringify(workdir)} ${since}`,
+				command: `${install}python3 /tmp/ple_writecheck.py ${JSON.stringify(workdir)} ${since} ${opts}`,
 				timeout_sec: 60,
 			});
 			const last = (r.output ?? '').trim().split('\n').pop() ?? '';

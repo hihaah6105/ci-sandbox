@@ -11,7 +11,7 @@ import {tmpdir} from 'node:os';
 const R = path.join(path.dirname(fileURLToPath(import.meta.url)), '..') + '/';
 const {registerChecklist} = await import(R + 'checklist.ts');
 const {registerInventory} = await import(R + 'inventory.ts');
-const {registerWriteCheck, registerDraftNudge} = await import(R + 'writecheck.ts');
+const {registerWriteCheck, registerDraftNudge, requiredOutputs} = await import(R + 'writecheck.ts');
 const {quotaStop} = await import(R + 'resume.ts');
 
 const BASE = mkdtempSync(path.join(tmpdir(), 'ple-stress-'));
@@ -191,11 +191,10 @@ const tr = (ev) => fire(C.h, 'tool_result', {content: [], ...ev});
 execSync('sleep 2');
 writeFileSync(WD + '/Memo_to_Owner.docx', 'not a docx');
 let r = await tr({toolName: 'write', input: {path: WD + '/Memo_to_Owner.docx'}});
-ok('C1 a broken file outside output/ is not checked without a checklist target', !/Memo_to_Owner/.test(textOf(r)), textOf(r));
-writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'M1', kind: 'write', target: 'Memo_to_Owner.docx', status: 'open'}]}));
-execSync('sleep 1'); writeFileSync(WD + '/Memo_to_Owner.docx', 'still not a docx');
-r = await tr({toolName: 'write', input: {path: WD + '/Memo_to_Owner.docx'}});
-ok('C2 a deliverable the checklist names outside output/ is checked', /Memo_to_Owner\.docx is not a valid docx/.test(textOf(r)), textOf(r));
+ok('C1 a broken file just written outside output/ is checked (run 59)', /Memo_to_Owner\.docx is not a valid docx file: it is plain text/.test(textOf(r)), textOf(r));
+execSync('sleep 1'); writeFileSync(WD + '/Calc_Book.xlsx', 'circuit,size\nF1,4/0\n');
+r = await tr({toolName: 'bash', input: {command: `python3 -c "import pandas as pd; pd.DataFrame().to_excel('Calc_Book.xlsx')"`}});
+ok('C2 a file a bash save writes outside output/ is checked too', /Calc_Book\.xlsx is not a valid xlsx file: it is plain text/.test(textOf(r)), textOf(r));
 execSync('sleep 1'); zipOut({'calc.xlsx': 'PK broken', 'constraint_register.csv': 'a,b\n'});
 r = await tr({toolName: 'bash', input: {command: `cd output && zip -r submission.zip .`}});
 ok('C3 broken and header-only files inside a zip are reported', /calc\.xlsx is not a valid xlsx/.test(textOf(r)) && /constraint_register\.csv has a header but no data rows/.test(textOf(r)), textOf(r));
@@ -204,6 +203,62 @@ for (let i = 0; i < 3; i++) await fire(D.h, 'turn_end', {});
 writeFileSync(WD + '/Memo_to_Owner.docx', MEMO);
 r = await fire(D.h, 'tool_result', {toolName: 'read', input: {}, content: []});
 ok('C4 no false draft nudge when the deliverable is outside output/ but named in the checklist', !/first complete draft/.test(textOf(r)), textOf(r));
+
+// ---------- E. Run 59: files saved one folder above the graded output folder ----------
+console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59)');
+{
+  const FS = BASE + '/filesystem', TASK = FS + '/electrical__demo__blind', REQ = TASK + '/output/submission.zip';
+  mkdirSync(TASK + '/project', {recursive: true});
+  writeFileSync(TASK + '/project/Broken_Input.xlsx', 'an input that is broken on purpose');
+  execSync(`touch -d '-1 hour' ${TASK}/project/Broken_Input.xlsx`);
+  const P59 = `You are working in \`${TASK}\`. The project documents are under \`${TASK}/\` (read \`task.md\` there first); write your deliverable to \`${REQ}\`.\n\nWrite a first COMPLETE version of \`output/submission.zip\` within your first ~100 steps.`;
+  ok('E1 the graded path is read from the instruction (absolute and relative name the same file)', JSON.stringify(requiredOutputs(P59, FS)) === JSON.stringify([REQ]), JSON.stringify(requiredOutputs(P59, FS)));
+  ok('E2 an instruction that names no output folder gives no required path', requiredOutputs('Write a memo to the owner and save it as memo.docx.', FS).length === 0);
+  rmSync('/tmp/ple_notes/checklist.json', {force: true});
+  execSync('sleep 1');
+  const E = mkpi(); registerWriteCheck(E.pi, relay, FS, {});
+  const evE = {prompt: P59, systemPromptOptions: {}};
+  await fire(E.h, 'before_agent_start', evE);
+  const noteE = evE.systemPromptOptions.appendSystemPrompt ?? '';
+  ok('E3 the system prompt names the graded path and warns that relative paths land elsewhere', noteE.includes(REQ) && /Tool commands start in .*filesystem, not in/.test(noteE), noteE);
+  const tw = (p, data, tool = 'write') => { writeFileSync(p, data); return fire(E.h, 'tool_result', {content: [], toolName: tool, input: tool === 'write' ? {path: p} : {command: `zip ${p}`}}); };
+  execSync('sleep 1');
+  let e = textOf(await tw(FS + '/constraint_register.xlsx', 'id,document,requirement\nCR-01,EDS-26,3% drop\n'));
+  ok('E4 plain text saved as .xlsx is caught', /constraint_register\.xlsx is not a valid xlsx file: it is plain text/.test(e), e);
+  ok('E5 a file saved above the task folder is flagged as outside the graded folder', /constraint_register\.xlsx was saved outside .*electrical__demo__blind\/output.* and put it in .*submission\.zip/.test(e), e);
+  ok('E6 a broken input file that was there before the run is not reported', !/Broken_Input/.test(e), e);
+  execSync(`cd ${FS} && python3 -c "import zipfile; z=zipfile.ZipFile('submission.zip','w'); z.writestr('calc_book.xlsx','a,b\\n1,2\\n'); z.close()"`);
+  e = textOf(await fire(E.h, 'tool_result', {content: [], toolName: 'bash', input: {command: 'zip submission.zip calc_book.xlsx'}}));
+  ok('E7 a zip built in the wrong folder is named as not graded, with the right path', new RegExp('submission\\.zip is not where the instruction asks for it: only ' + REQ.replace(/[.]/g, '\\.') + ' is graded').test(e), e);
+  ok('E8 the fake spreadsheet inside that zip is reported too', /contains: calc_book\.xlsx is not a valid xlsx/.test(e), e);
+  writeFileSync(FS + '/analyze.py', 'print(1)\n');
+  e = textOf(await fire(E.h, 'tool_result', {content: [], toolName: 'write', input: {path: FS + '/analyze.py'}}));
+  ok('E9 a scratch script outside the output folder is not flagged', !/analyze\.py/.test(e), e);
+  mkdirSync(TASK + '/output', {recursive: true});
+  execSync('sleep 1');
+  execSync(`python3 -c "import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.append(['id','value']); ws.append(['CR-01', 3]); wb.save('${TASK}/output/constraint_register.xlsx')"`);
+  e = textOf(await fire(E.h, 'tool_result', {content: [], toolName: 'write', input: {path: TASK + '/output/constraint_register.xlsx'}}));
+  ok('E10 a real workbook in the graded folder passes', !/constraint_register/.test(e), e);
+  e = textOf(await tw(TASK + '/output/E-621.dxf', 'LINE 0,0 to 10,0\nTEXT "WIRE SCHEDULE"\n'));
+  ok('E11 plain text saved as .dxf is caught', /E-621\.dxf is not a real DXF drawing/.test(e), e);
+  execSync(`python3 -c "import ezdxf; d=ezdxf.new(); d.modelspace().add_line((0,0),(10,0)); d.saveas('${TASK}/output/E-622.dxf')"`);
+  e = textOf(await fire(E.h, 'tool_result', {content: [], toolName: 'write', input: {path: TASK + '/output/E-622.dxf'}}));
+  ok('E12 a real DXF drawing passes', !/E-622/.test(e), e);
+  e = textOf(await tw(TASK + '/output/report.pdf', 'Design basis report\n'));
+  ok('E13 plain text saved as .pdf is caught', /report\.pdf is not a real PDF/.test(e), e);
+
+  // Stop check: the graded zip is missing, a copy sits one folder up.
+  writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: 'write your deliverable to', target: REQ, status: 'open'}]}));
+  const S = mkpi(); registerChecklist(S.pi, relay, FS, {PLE_CHECKLIST: 'verify', PLE_CONSISTENCY: 'off'});
+  await fire(S.h, 'before_agent_start', {prompt: P59, systemPromptOptions: {}});
+  let st = (await fire(S.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
+  ok('E14 the stop check says the graded file does not exist, first in the list', st.split('\n- ')[1]?.startsWith(REQ + ' does not exist'), st);
+  ok('E15 it points to the copy in the wrong folder', st.includes(`A file with that name is at ${FS}/submission.zip`), st);
+  ok('E16 the next action is to write the missing file', /starting with writing the missing required file/.test(st), st);
+  execSync(`cp ${FS}/submission.zip ${REQ}`);
+  st = (await fire(S.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
+  ok('E17 once the zip is at the graded path, the missing-file problem is gone', !/does not exist \(or is empty\)/.test(st), st);
+}
 
 // ---------- D. Errors and quotas ----------
 console.log('\n== D. Errors and quotas');

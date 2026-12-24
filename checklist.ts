@@ -18,6 +18,7 @@
  */
 import {consistencyProblems} from './consistency.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+import {requiredOutputs} from './writecheck.ts';
 
 export type Mode = 'off' | 'self' | 'verify';
 export type Relay = (route: string, body: object) => Promise<{output?: string; content_b64?: string}>;
@@ -647,14 +648,47 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		return out;
 	};
 
+	// Run 59: the model zipped its files one folder above the output folder the
+	// instruction names, and the stop check never said the graded file was missing.
+	const missingOutputs = async (): Promise<string[]> => {
+		const required = requiredOutputs(instruction, workdir);
+		if (!required.length) return [];
+		const py =
+			`import json,os,sys\nreq=json.loads(sys.argv[1]);w=sys.argv[2];out=[]\n` +
+			`for p in req:\n` +
+			`    if os.path.isfile(p) and os.path.getsize(p)>0: continue\n` +
+			`    name=os.path.basename(p);task=os.path.dirname(os.path.dirname(p));hits=[]\n` +
+			`    for top in dict.fromkeys([w,task,os.path.dirname(task)]):\n` +
+			`        for root,dirs,files in os.walk(top):\n` +
+			`            if root[len(top):].count('/')>=3: dirs[:]=[]\n` +
+			`            dirs[:]=[d for d in dirs if not d.startswith('.') and os.path.join(root,d) not in ('/proc','/sys','/dev')]\n` +
+			`            if name in files and os.path.join(root,name)!=p: hits.append(os.path.join(root,name))\n` +
+			`    out.append([p,sorted(set(hits))[:3]])\n` +
+			`print(json.dumps(out))\n`;
+		const b64 = Buffer.from(py).toString('base64');
+		const raw = await exec(`echo ${b64} | base64 -d | python3 - ${JSON.stringify(JSON.stringify(required))} ${JSON.stringify(workdir)}`).catch(() => '');
+		try {
+			const res = JSON.parse(raw.trim().split('\n').pop() ?? '[]') as [string, string[]][];
+			return res.map(([p, hits]) =>
+				`${p} does not exist (or is empty): the instruction asks for it there, and only that path is graded.` +
+				(hits.length ? ` A file with that name is at ${hits.join(', ')}: rebuild it at the required path.` : ` Write it now with what you have, then improve it.`),
+			);
+		} catch {
+			return [];
+		}
+	};
+
 	pi.on('agent_before_settle', async (event) => {
 		if (event.outcome !== 'completed') return;
+		const missing = await missingOutputs();
+		if (missing.length) console.error(`PLE_CHECKLIST missing_outputs ${JSON.stringify(missing.length)}`);
 		const text = await readChecklist();
 		const parsed = text ? parseChecklist(text) : {error: `There is no checklist at ${CHECKLIST}.`};
 		const problems: string[] = [];
 		let report: Report = {mode, sendback: sendbacks, items: 0, done: 0, open: 0, cannot_do: 0, false_done: 0, problems};
 		if (!parsed.items) {
 			problems.push(`${parsed.error} Write it now, covering everything the instruction asks for, then do the open items.`);
+			if (mode === 'verify') problems.push(...missing);
 		} else {
 			const items = parsed.items;
 			problems.push(...shapeProblems(items));
@@ -662,7 +696,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			// Stress test: PLE prompts say "read task.md first", so the asks are
 			// in task.md. Quotes from it were called "not in the instruction".
 			if (brief === undefined) brief = await readBrief();
-			const checks = [...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items)), ...(await consistencyProblems(relay, workdir, env))];
+			const checks = [...missing, ...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items)), ...(await consistencyProblems(relay, workdir, env))];
 			if (frozen) {
 				const ids = new Set(items.map((it) => it.id));
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
@@ -689,7 +723,9 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		// Runs 38/39: models answered long send-backs with text only. Lead with
 		// one concrete next action and keep the list short.
 		const firstOpen = parsed.items ? openItems(parsed.items)[0] : undefined;
-		const next = firstOpen
+		const next = missing.length
+			? `writing the missing required file (${missing[0].split(' does not exist')[0]})`
+			: firstOpen
 			? `${firstOpen.id} (${firstOpen.kind ?? 'item'}${firstOpen.target ? `: ${firstOpen.target}` : ''})`
 			: `the first problem below`;
 		// Rung 4d (Harness² "ordered self-review"): always the same order, so the

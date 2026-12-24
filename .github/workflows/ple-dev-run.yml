@@ -291,6 +291,12 @@ jobs:
           MODAL_GEMMA_KEY: ${{ secrets.MODAL_GEMMA_KEY }}
         run: |
           BASE=$(grep -E '^model_base_url:' entry/submission.yaml | sed 's|^model_base_url: *||')
+          # A pasted secret can carry a stray space or line break; drop them.
+          # The fingerprint (first 8 hex of its SHA-256) lets us compare with
+          # the server's key file without showing the key.
+          RAW_LEN=${#MODAL_GEMMA_KEY}
+          MODAL_GEMMA_KEY=$(printf %s "$MODAL_GEMMA_KEY" | tr -d '[:space:]')
+          echo "key: ${RAW_LEN} characters as saved, ${#MODAL_GEMMA_KEY} after trimming, fingerprint $(printf %s "$MODAL_GEMMA_KEY" | sha256sum | cut -c1-8)"
           for try in $(seq 1 12); do
             code=$(curl -sS -m 300 -o /tmp/probe.json -w '%{http_code}' "$BASE/chat/completions" \
               -H 'content-type: application/json' -H "authorization: Bearer $MODAL_GEMMA_KEY" \
@@ -298,7 +304,8 @@ jobs:
             echo "wake try $try: HTTP $code"
             case "$code" in
               200) exit 0 ;;
-              401|403) echo "::error::the Modal server refused the key - MODAL_GEMMA_KEY must equal LLAMA_API_KEY in the Modal secret ple-gemma"; exit 1 ;;
+              401) echo "::error::the Gemma server refused the key - MODAL_GEMMA_KEY must equal the server's key (Lightning: ~/gemma/api_key.txt; Modal: LLAMA_API_KEY in the secret ple-gemma)"; exit 1 ;;
+              403) echo "::error::HTTP 403 before the key was checked - something in front of the server (e.g. Lightning's port link) blocked GitHub; use the Cloudflare tunnel address"; exit 1 ;;
               404) echo "::error::no server at MODAL_GEMMA_URL - run modal deploy and copy the address it prints"; exit 1 ;;
               *) sleep 30 ;;
             esac
@@ -329,6 +336,9 @@ jobs:
           # An open-weight judge on our own server (PLE FAQ: "a local
           # open-weight judge" is allowed). The kit lets the grader reach only
           # the judge's host, so this host is allowed automatically.
+          if [ "${{ inputs.config }}" = "submission.modal-gemma.yaml" ]; then
+            export MODEL_API_KEY=$(printf %s "$MODEL_API_KEY" | tr -d '[:space:]')
+          fi
           if [ "${{ inputs.judge }}" = "self-hosted-gemma" ]; then
             if [ "${{ inputs.config }}" != "submission.modal-gemma.yaml" ]; then
               echo "::error::self-hosted-gemma judge needs config submission.modal-gemma.yaml"; exit 1
