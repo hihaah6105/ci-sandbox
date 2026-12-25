@@ -12,7 +12,7 @@ const R = path.join(path.dirname(fileURLToPath(import.meta.url)), '..') + '/';
 const {registerChecklist} = await import(R + 'checklist.ts');
 const {registerInventory} = await import(R + 'inventory.ts');
 const {registerWriteCheck, registerDraftNudge, requiredOutputs} = await import(R + 'writecheck.ts');
-const {quotaStop} = await import(R + 'resume.ts');
+const {quotaStop, registerResume, resumeWait} = await import(R + 'resume.ts');
 
 const BASE = mkdtempSync(path.join(tmpdir(), 'ple-stress-'));
 execSync(`python3 -W ignore ${R}tests/make_messy_task.py ${BASE}`);
@@ -319,6 +319,29 @@ console.log('\n== D. Errors and quotas');
 ok('D1 per-day quota stops resuming', quotaStop('{"code":429,"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}'));
 ok('D2 a short per-minute 429 keeps resuming', !quotaStop('{"code":429,"retryDelay":"23s"}'));
 ok('D3 a retry delay over 10 minutes stops resuming', quotaStop('{"code":429,"details":[{"retryDelay":"3600s"}]}'));
+{
+  const E429 = '{"code":429,"message":"exceeded your current quota, limit: 250000, Free Tier","details":[{"retryDelay":"52s"}]}';
+  ok('D4 waits as long as the server asks', resumeWait(E429, 1, 5000) === 53000 && resumeWait('429 Please retry in 16.4s.', 1, 5000) === 17400);
+  ok('D5 busy errors back off, up to a minute', resumeWait('503 high demand', 1, 5000) === 5000 && resumeWait('503 high demand', 3, 5000) === 20000 && resumeWait('503 high demand', 9, 5000) === 60000);
+  ok('D6 a cut-off reply keeps the short pause', resumeWait('Incomplete JSON segment at the end', 4, 5000) === 5000);
+  const play = async (env, error, times) => {
+    const {h, pi} = mkpi();
+    registerResume(pi, {PLE_RESUME_WAIT_MS: '0', ...env});
+    let n = 0;
+    for (let i = 0; i < times; i++) {
+      await fire(h, 'turn_end', {message: {role: 'assistant', stopReason: 'error', errorMessage: error}});
+      if ((await fire(h, 'agent_before_settle', {outcome: 'error'}))?.continue) n++;
+    }
+    return n;
+  };
+  const quick = '429 rate limit, retry in 0s';
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms, ...a) => real(f, 0, ...a);
+  ok('D7 rate-limit waits do not use up the 10 resumes', (await play({}, quick, 30)) === 30);
+  ok('D8 rate-limit waits still end', (await play({PLE_RESUME_RATE_MAX: '3', PLE_RESUME_MAX: '2'}, quick, 30)) === 5);
+  ok('D9 paid run on a free-tier key stops at once', (await play({PLE_REQUIRE_PAID: 'on'}, E429, 5)) === 0 && (await play({}, E429, 5)) === 5);
+  globalThis.setTimeout = real;
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 rmSync(BASE, {recursive: true, force: true});

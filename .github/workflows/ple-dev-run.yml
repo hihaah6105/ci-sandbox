@@ -261,7 +261,8 @@ jobs:
               f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
               f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} "
               f"PLE_CONTEXT_WINDOW={ctxwin} PLE_LEDGER={ledger} "
-              f"PLE_MAX_COST_USD={cost:g} PLE_PRICE={price} {cmd}"
+              f"PLE_MAX_COST_USD={cost:g} PLE_PRICE={price} "
+              f"PLE_REQUIRE_PAID={'on' if cost > 0 else 'off'} {cmd}"
           ) + s[m.end(1):]
           if "modal" in config:
             import os
@@ -402,6 +403,9 @@ jobs:
           TASK: ${{ matrix.task }}
         run: |
           mkdir -p "$RUNNER_TEMP/score"
+          if grep -rqs "PLE_RESUME free_tier_stop" "$RUNNER_TEMP/run.log" kit/runs; then
+            echo "::warning::stopped early: the Gemini key is on the free tier"
+          fi
           python3 - <<'PY'
           import glob, json, os, re
           task = os.environ["TASK"]
