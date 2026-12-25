@@ -33,6 +33,12 @@ jobs:
       matrix:
         task: ${{ fromJson(inputs.tasks == 'all nine' && '["cooling-water-flush-plan","division-26-specifications","frame-extension-method","heat-rejection-life-cycle-cost","mv-conveyance-study","data-hall-device-takeoff","roof-deck-design","seismic-diaphragm-shear","wind-diaphragm-shear"]' || '["cooling-water-flush-plan"]') }}
     steps:
+      # These tasks ask for up to 4 processors, and Docker refuses to start them on fewer.
+      - name: Check the machine is big enough
+        run: |
+          echo "processors: $(nproc)"
+          [ "$(nproc)" -ge 4 ] || { echo "::error::this machine is too small; GitHub gives 4 processors only to public repos"; exit 1; }
+
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
         with:
@@ -93,6 +99,17 @@ jobs:
             python3 entry/tools/gate_report.py --scores "$OUT/results.json"
             echo '```'
           } | tee "$RUNNER_TEMP/keep/report.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # Only the kit's short category is shown (such as "no reward"), never the grader's own words.
+      - name: Fail if there is no score
+        run: |
+          python3 - "$RUNNER_TEMP/regrade/results.json" <<'PY'
+          import json, re, sys
+          rows = json.load(open(sys.argv[1])).get("tasks") or []
+          bad = [str(r.get("kind")) for r in rows if not r.get("measured")]
+          print("kinds:", [k if re.fullmatch(r"[a-z ]{1,20}", k) else "other" for k in bad] or "all scored")
+          sys.exit(bool(bad) or not rows)
+          PY
 
       # Only the short report is kept: counts and scores, never
       # task text or rule names. The gated graders and their raw output are not uploaded.

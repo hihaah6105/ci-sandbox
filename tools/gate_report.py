@@ -67,7 +67,7 @@ def outline(node, depth=0):
 
 
 def show(docs):
-    return json.dumps(outline(docs)) if os.environ.get("REPO_PRIVATE") == "true" else "(outline hidden: public repo)"
+    return json.dumps(outline(docs)) if os.environ.get("REPO_PRIVATE") == "true" else "(outline hidden)"
 
 
 def shared_part(misses, need):
@@ -90,12 +90,12 @@ def report(verifier, scorer, task):
     for doc in docs:
         best = find_items(doc, best)
     if best is None:
-        return f"{task}: NOT READ (no per-item checks found; outline below if this repo is private)\n" + show(docs)
+        return f"{task}: NOT READ (no per-item checks found; outline is only shown when run by hand)\n" + show(docs)
     rows = best[1]
     names = set(rows[0][1])
     hard = [r for r in known.get("HARD", ()) if r in names]
     if not hard:
-        return f"{task}: NOT READ (no list of hard rules found; outline below if this repo is private)\n" + show(docs)
+        return f"{task}: NOT READ (no list of hard rules found; outline is only shown when run by hand)\n" + show(docs)
     unreadable = sum(kid.get("P") in (0, False) for kid, _ in rows)
     if unreadable == len(rows):
         return f"{task}: no readable package"
