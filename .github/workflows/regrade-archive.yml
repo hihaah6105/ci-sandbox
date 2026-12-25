@@ -111,6 +111,31 @@ jobs:
           sys.exit(bool(bad) or not rows)
           PY
 
+      # Locked with RESULTS_PASSWORD, so the report script can be taught the formats it can't read yet.
+      - name: Lock the grader output
+        env:
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+          TASK: ${{ matrix.task }}
+        run: |
+          [ "${#RESULTS_PASSWORD}" -ge 20 ] || { echo "::error::RESULTS_PASSWORD needs at least 20 characters"; exit 1; }
+          command -v 7z >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq p7zip-full; }
+          OUT="$RUNNER_TEMP/regrade"; DIR="$RUNNER_TEMP/lock/$TASK"; mkdir -p "$DIR" "$RUNNER_TEMP/locked"
+          VERIFIER=$(find "$OUT" -type d -path "*$TASK*" -name verifier -print | sort | tail -n 1)
+          SCORER=$(find "$OUT" ~/.cache -path "*$TASK*" -name paper_score.py -print -quit)
+          find "$VERIFIER" -maxdepth 1 -type f -size -5M -exec cp {} "$DIR/" \;
+          cp "$SCORER" "$DIR/"
+          cd "$RUNNER_TEMP/lock"
+          7z a -mhe=on -p"$RESULTS_PASSWORD" "../locked/$TASK.7z" "$TASK" >/dev/null
+          if 7z l -pwrong "../locked/$TASK.7z" >/dev/null 2>&1; then rm -r ../locked; echo "::error::not locked"; exit 1; fi
+          echo "locked $(ls "$DIR" | wc -l) files"
+
+      - name: Upload the locked grader output
+        uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.task }}
+          path: ${{ runner.temp }}/locked/*.7z
+          retention-days: 1
+
       # Only the short report is kept: counts and scores, never
       # task text or rule names. The gated graders and their raw output are not uploaded.
       - name: Keep the report
@@ -120,4 +145,30 @@ jobs:
           name: regrade-${{ matrix.task }}
           path: ${{ runner.temp }}/keep/
           if-no-files-found: warn
+          retention-days: 14
+
+  # One locked file to open instead of nine.
+  combine:
+    needs: regrade
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - name: Put the locked parts in one locked file
+        env:
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+        run: |
+          command -v 7z >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq p7zip-full; }
+          for f in parts/*.7z; do 7z x -y -p"$RESULTS_PASSWORD" -oall "$f" >/dev/null; done
+          7z a -mhe=on -p"$RESULTS_PASSWORD" regrade-locked.7z ./all/* >/dev/null
+          if 7z l -pwrong regrade-locked.7z >/dev/null 2>&1; then echo "::error::not locked"; exit 1; fi
+          echo "tasks inside: $(ls all | wc -l)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regrade-locked
+          path: regrade-locked.7z
           retention-days: 14
