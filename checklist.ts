@@ -17,6 +17,7 @@
  * model's own claims with the instruction, the tool log, or the files it wrote.
  */
 import {consistencyProblems} from './consistency.ts';
+import {LEDGER_NOTE, ledgerChecker, ledgerOn} from './ledger.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {requiredOutputs} from './writecheck.ts';
 
@@ -535,6 +536,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	let reminded = false;
 	let instruction = '';
 	let sendbacks = 0;
+	const ledgerProblems = ledgerChecker(relay, workdir, env);
 	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
@@ -573,7 +575,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 
 	pi.on('before_agent_start', (event) => {
 		if (!instruction) instruction = event.prompt;
-		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode);
+		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode) + (ledgerOn(env) ? LEDGER_NOTE : '');
 	});
 
 	pi.on('tool_result', async (event) => {
@@ -751,7 +753,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			// Stress test: PLE prompts say "read task.md first", so the asks are
 			// in task.md. Quotes from it were called "not in the instruction".
 			if (brief === undefined) brief = await readBrief();
-			const checks = [...missing, ...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items)), ...(await consistencyProblems(relay, workdir, env))];
+			const checks = [...missing, ...quoteProblems(items, `${instruction}\n${brief}`), ...(await verifyItems(items)), ...(await consistencyProblems(relay, workdir, env)), ...(await ledgerProblems())];
 			if (frozen) {
 				const ids = new Set(items.map((it) => it.id));
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
@@ -791,11 +793,14 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			['1 files exist', /does not exist|is empty\b|no target path|no checklist/i],
 			['2 files are complete', /no data rows|under 300|not valid|placeholder|shrank|empty or zero|formula cell|not changed after/i],
 			['3 files agree with each other', /disagree on|draws only|not in that row|books the same/i],
+			...(ledgerOn(env) ? [['rules are met and cited', /^Ledger:/] as [string, RegExp]] : []),
 			['4 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
 			['5 values are in the files', /evidence|was not found in/i],
 			['6 open items are done', /still open|was removed/i],
 		];
 		const step = (p: string) => {
+			// A ledger line quotes documents, so its wording must not pick its step.
+			if (p.startsWith('Ledger:')) return STEPS.findIndex(([name]) => name === 'rules are met and cited');
 			const i = STEPS.findIndex(([, re]) => re.test(p));
 			return i < 0 ? STEPS.length : i;
 		};
@@ -806,7 +811,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
 			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
 			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
-			`Review in this order: files exist, files are complete, files agree with each other, sources are covered, values are in the files, open items are done, checklist wording. ` +
+			`Review in this order: files exist, files are complete, files agree with each other, ${ledgerOn(env) ? 'rules are met and cited, ' : ''}sources are covered, values are in the files, open items are done, checklist wording. ` +
 			`${blocking.length} problem(s), the first ${listed.length} in that order:\n- ` +
 			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};

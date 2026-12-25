@@ -72,6 +72,14 @@ if int(os.environ.get("PLE_MAX_OUTPUT_TOKENS") or 0) > 0:
 # 128K; Pi must compact before it, not get an error from the server.
 if int(os.environ.get("PLE_CONTEXT_WINDOW") or 0) > 0:
   UNKNOWN_MODEL["contextWindow"] = int(os.environ["PLE_CONTEXT_WINDOW"])
+# Dev: stop the agent once its own model calls reach this many US dollars. 0 is
+# off, which is what a submission gets. PLE_PRICE is dollars per million fresh
+# input, cached input and output tokens. The bill arrives after each reply, so
+# the last call can go over; judge and compaction calls are not counted.
+MAX_COST = float(os.environ.get("PLE_MAX_COST_USD") or 0)
+PRICE = [float(x) for x in (os.environ.get("PLE_PRICE") or "0,0,0").split(",")]
+if MAX_COST > 0 and (len(PRICE) != 3 or min(PRICE) <= 0):
+  raise ValueError("PLE_MAX_COST_USD needs PLE_PRICE=input,cached,output")
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"
@@ -184,6 +192,7 @@ class Run:
 
   def __init__(self, session: taskbridge.Session, model: str):
     self.session, self.model, self.replies = session, model, 0
+    self.cost, self.over_budget = 0.0, asyncio.Event()
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -207,6 +216,13 @@ class Run:
         )
       # input_tokens counts cached prompt tokens too
       u = message.get("usage") or {}
+      self.cost += (
+          (u.get("input", 0) + u.get("cacheWrite", 0)) * PRICE[0]
+          + u.get("cacheRead", 0) * PRICE[1]
+          + u.get("output", 0) * PRICE[2]
+      ) / 1e6
+      if 0 < MAX_COST <= self.cost:
+        self.over_budget.set()
       await self.session.usage(
           self.model,
           input_tokens=u.get("input", 0)
@@ -234,6 +250,34 @@ class Run:
       return
     if isinstance(event, dict):
       await self.on_event(event)
+
+
+async def until_over_budget(run: Run, work: Any) -> Any:
+  """Awaits `work`, or cancels it when `run` reaches the cost limit.
+
+  Cancelling `taskbridge.run_process` stops Pi and its children. Files already
+  written are still graded.
+
+  Args:
+    run: The run whose cost is tracked.
+    work: Coroutine that runs Pi.
+
+  Returns:
+    The result of `work`, or `None` if it was stopped.
+  """
+  task = asyncio.ensure_future(work)
+  limit = asyncio.ensure_future(run.over_budget.wait())
+  try:
+    await asyncio.wait({task, limit}, return_when=asyncio.FIRST_COMPLETED)
+    if task.done():
+      return task.result()
+    await run.session.log(f"dev: stopped at the cost limit, ${run.cost:.2f}")
+    return None
+  finally:
+    limit.cancel()
+    if not task.done():
+      task.cancel()
+      await asyncio.wait({task})
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -317,16 +361,21 @@ async def solve(session: taskbridge.Session) -> str:
           NOTE.format(workdir=session.workdir),
       ]
       run = Run(session, model)
-      done = await taskbridge.run_process(
-          argv,
-          session,
-          env=env,
-          cwd=str(work),
-          on_line=run.on_line,
-          stdin=session.instruction.encode(),
-          stop_before_sec=STOP_BEFORE_SEC,
-          log_prefix="pi: ",
+      done = await until_over_budget(
+          run,
+          taskbridge.run_process(
+              argv,
+              session,
+              env=env,
+              cwd=str(work),
+              on_line=run.on_line,
+              stdin=session.instruction.encode(),
+              stop_before_sec=STOP_BEFORE_SEC,
+              log_prefix="pi: ",
+          ),
       )
+  if MAX_COST > 0:
+    await session.log(f"dev: agent cost ${run.cost:.2f} of ${MAX_COST:.2f}")
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"

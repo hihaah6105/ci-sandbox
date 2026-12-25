@@ -21,6 +21,7 @@ by default, because the official runner sets no `PLE_` variables.
 | 4c | `writecheck.ts`, `checklist.ts` | Spreadsheet formulas with no saved value (they read as blank) are flagged. |
 | 4d | `checklist.ts` | Send-backs list problems in a fixed order: files exist, complete, agree with each other, sources covered, values, open items, wording. |
 | 5 | `consistency.ts` | At the stop check: the model's own files must not contradict each other. Tables that share a name-like key (B-01, C1 + stage) must give one value per fact; a DXF drawing of a table must show every row with the same numbers; a schedule must not book one crew, skid or unit for two rows at once. Found from the grader reports of runs 48-53. |
+| 6 | `ledger.ts` | Off unless `PLE_LEDGER=on`. The model keeps one row per binding rule in `/tmp/ple_notes/ledger.json`; the stop check compares it with the source text and the deliverables: open or unmet rules, numbers that break their own limit, and met rules whose document, clause and item are not named together in a deliverable. Not yet tested with a model. |
 
 Nothing in the extensions knows any task or answer: every check compares the
 model's own claims with the instruction, its tool log, or the files it wrote.
@@ -54,6 +55,8 @@ pymupdf, ezdxf and pillow, as the task image has.
 
 ```
 node --experimental-strip-types tests/consistency_scenarios.mjs
+node --experimental-strip-types tests/ledger_scenarios.mjs
+python3 tests/cost_limit.py  # needs websockets
 ```
 23 scenarios for rung 5: drawings missing rows or showing other numbers,
 files disagreeing on a skid or size, double-booked crews (hours, dates or

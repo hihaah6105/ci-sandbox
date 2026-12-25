@@ -1,0 +1,359 @@
+/**
+ * Rung 6 (rule ledger): one row per binding rule, checked as "met AND cited".
+ *
+ * The checklist tracks deliverables and the register check (rung 3) counts
+ * documents. Neither says, rule by rule, whether the design meets the rule and
+ * whether the deliverable shows where the rule came from. The model keeps that
+ * in /tmp/ple_notes/ledger.json; this file compares the ledger with the source
+ * text and the deliverables. It cannot judge engineering: it only finds
+ * missing, contradictory or uncited rows. Nothing here knows any task.
+ *
+ * PLE_LEDGER=on turns it on. The default is off, so a submission is unchanged
+ * until a comparison shows that it helps. PLE_LEDGER_ROUNDS (default 2) is how
+ * many stops it may block; later problems are only logged, so a rule that
+ * truly cannot be met does not use up every send-back.
+ */
+import type {Relay} from './checklist.ts';
+
+export const LEDGER = '/tmp/ple_notes/ledger.json';
+export const ledgerOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.PLE_LEDGER === 'on';
+
+export const LEDGER_NOTE = `
+
+Rule ledger:
+1. Before designing, write ${LEDGER} as {"rules": [...]}, one row for each binding rule in the project documents (limits, required methods, clearances, ratings, exclusions, deadlines). Start with the rules that apply to the whole project, because missing one of those spoils every item.
+2. Fields: id ("R1", ...); source (document file name); clause (section or paragraph number, or "" if it has none); quote (the rule's exact words); applies_to ("all", or a list of item names as they appear in your deliverables); check (how you prove it); status (open, met, not_met or not_applicable); reason (needed for not_met and not_applicable). For a numeric rule also give limit ({"op": "<=", "value": 50}; op is one of <=, <, >=, >, ==) and actual (your worst-case value, in the same unit).
+3. Design from the ledger. Mark a rule met only after recomputing it from the final deliverables. If two documents conflict, the row for the one that does not govern is not_applicable, and its reason names the one that does.
+4. Cite every met rule in a deliverable: the same table row or paragraph names the document and the clause, and names the item when the rule is for particular items. A correct value without its source counts as unfinished.
+5. Never delete a ledger row. When you stop, the ledger is compared with the documents and your deliverables, and you are sent back for rules that are open, not met or not cited.`;
+
+export const LEDGER_CHECK = String.raw`
+import csv, io, json, os, re, sys, zipfile
+workdir, ledger = sys.argv[1], sys.argv[2]
+NOTES = "/tmp/ple_notes"
+MAXF = 20_000_000
+STATUSES = ("open", "met", "not_met", "not_applicable")
+OPS = {"<=": lambda a, b: a <= b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b,
+       ">": lambda a, b: a > b, "==": lambda a, b: abs(a - b) <= 1e-6 * max(1.0, abs(b))}
+
+def done(problems, **stats):
+    print(json.dumps({"problems": problems, "stats": stats}))
+    sys.exit(0)
+
+def s(v):
+    return "" if v is None else str(v).strip()
+
+def number(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = re.match(r"^\s*([-+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", str(v))
+    try:
+        return float(m.group(1).replace(",", "")) if m else None
+    except ValueError:
+        return None
+
+try:
+    data = json.load(open(ledger, encoding="utf8"))
+except FileNotFoundError:
+    done(["Ledger: there is no rule ledger at %s. Write it as described, one row per binding rule" % ledger], rules=0)
+except Exception as e:
+    done(["Ledger: %s is not valid JSON (%s)" % (ledger, e)], rules=0)
+rules = data.get("rules") if isinstance(data, dict) else data
+if not isinstance(rules, list) or not rules or not all(isinstance(r, dict) for r in rules):
+    done(["Ledger: %s must be {\"rules\": [...]} with at least one row" % ledger], rules=0)
+
+# ---- names of documents, as a deliverable would write them
+def stem(name):
+    base = os.path.basename(s(name).replace("\\", "/")).split("::")[-1]
+    for _ in range(2):
+        base = re.sub(r"\.(txt|md|pdf|png|jpe?g|docx?|xlsx?|pptx?|csv|tsv|json|dxf|dwg|eml|msg)$", "", base, flags=re.I)
+    return base
+
+def loose(tokens):
+    # "23_25_16" also matches "23 25 16"; "SI-1" does not match "SI-10"
+    return re.compile(r"(?<![a-z0-9])" + r"[\W_]*".join(re.escape(t) for t in tokens) + r"(?![a-z0-9])", re.I)
+
+def doc_patterns(name):
+    toks = [t for t in re.split(r"[\W_]+", stem(name)) if t]
+    if not toks:
+        return []
+    # the whole name; its words without revision and date; and each code in it:
+    # "23 25 16", "SI-04", "EDS-26", "40 CFR 122", "29 CFR 1910.1200"
+    skip = re.compile(r"^(rev|page|p|part|vol|ver|v|sheet|issue|draft|dated?|phase|ph)\d*[a-z]?$", re.I)
+    year = re.compile(r"^(19|20)\d\d$")
+    out = [toks]
+    title = [t for t in toks if not skip.match(t) and not t.isdigit()]
+    if len(title) >= 2:
+        out.append(title)
+    n = 0
+    while n < len(toks) and toks[n].isdigit():
+        n += 1
+    if n >= 2 and len("".join(toks[:n])) >= 5:
+        out.append(toks[:n])
+    for i in range(min(len(toks), 6)):
+        a, b = toks[i], toks[i + 1:]
+        if re.match(r"^[a-z]{1,5}\d{2,}[a-z]?$", a, re.I) and not skip.match(a):
+            out.append([a])
+        if re.match(r"^[a-z]{1,5}$", a, re.I) and not skip.match(a) and b and re.match(r"^\d{1,5}[a-z]?$", b[0], re.I) and (
+                not year.match(b[0]) or (len(b) > 1 and re.match(r"^\d{3,4}$", b[1]) and not year.match(b[1]))):
+            code = [a, b[0]]
+            if i and toks[i - 1].isdigit():
+                code.insert(0, toks[i - 1])
+            if len(b) > 1 and b[1].isdigit() and len(b[1]) >= 3 and not year.match(b[1]):
+                code.append(b[1])
+            if len("".join(code)) >= 3:
+                out.append(code)
+    return [loose(t) for t in out]
+
+def clause_pattern(clause):
+    # the number in "Section 3.2.1 B", "para. 4" or "3-2.7"; words alone are not matched
+    m = re.search(r"\d+(?:[.-]\d+)*", s(clause))
+    return re.compile(r"(?<![\w.-])" + re.escape(m.group(0)) + r"(?!\w|[.-]\d)") if m else None
+
+# ---- deliverables, as records (a table row, a paragraph, a JSON object)
+def flat(x):
+    if isinstance(x, dict):
+        return " | ".join("%s: %s" % (k, flat(v)) for k, v in x.items())
+    if isinstance(x, list):
+        return ", ".join(flat(v) for v in x)
+    return s(x)
+
+def json_records(x, out):
+    kids = list(x.values()) if isinstance(x, dict) else x if isinstance(x, list) else []
+    nested = [k for k in kids if isinstance(k, dict) or (isinstance(k, list) and any(isinstance(i, (dict, list)) for i in k))]
+    for k in nested:
+        json_records(k, out)
+    if isinstance(x, dict):
+        out.append(" | ".join("%s: %s" % (k, flat(v)) for k, v in x.items() if not any(v is n for n in nested)))
+
+def untag(x):
+    x = re.sub(r"<[^>]+>", "", re.sub(r"</w:(?:p|tc)>|<w:(?:tab|br)[^>]*>", " ", x))
+    return x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'").replace("&amp;", "&")
+
+def records(name, data):
+    low = name.lower()
+    if low.endswith((".csv", ".tsv")):
+        text = data.decode("utf8", "ignore")
+        return [" | ".join(r) for r in csv.reader(io.StringIO(text), delimiter="\t" if low.endswith(".tsv") else ",")]
+    if low.endswith(".xlsx"):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        return [" | ".join(s(c) for c in r) for ws in wb.worksheets for r in ws.iter_rows(values_only=True)]
+    if low.endswith(".docx"):
+        xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf8", "ignore")
+        rows = re.findall(r"<w:tr[ >].*?</w:tr>", xml, re.S)
+        rest = re.sub(r"<w:tr[ >].*?</w:tr>", " ", xml, flags=re.S)
+        return [untag(x) for x in rows + re.findall(r"<w:p[ >].*?</w:p>", rest, re.S)]
+    if low.endswith(".json"):
+        out = []
+        json_records(json.loads(data.decode("utf8", "ignore")), out)
+        return out
+    if low.endswith(".pdf"):
+        try:
+            import pymupdf as fitz
+        except ImportError:
+            import fitz
+        return [b[4] for page in fitz.open(stream=data, filetype="pdf") for b in page.get_text("blocks")]
+    if low.endswith((".md", ".txt", ".html", ".htm", ".tex")):
+        text = data.decode("utf8", "ignore")
+        if low.endswith((".html", ".htm")):
+            text = re.sub(r"<[^>]+>", " ", re.sub(r"</(?:p|li|tr|h\d|div)>", "\n\n", text))
+        # a table line, bullet or heading starts a new record
+        return re.split(r"\n\s*\n|\n(?=\s*(?:\||[-*+] |\d+[.)] |#))", text)
+    if low.endswith(".dxf"):
+        lines = data.decode("utf8", "ignore").splitlines()
+        return [v for c, v in zip(lines[0::2], lines[1::2]) if c.strip() in ("1", "3")]
+    return []
+
+recs, unread = [], []
+def take(name, data, depth=0):
+    if name.lower().endswith(".zip") and depth < 2:
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            for n in z.namelist()[:300]:
+                if not n.endswith("/") and z.getinfo(n).file_size < MAXF:
+                    take(n, z.read(n), depth + 1)
+        except Exception:
+            unread.append(name)
+        return
+    try:
+        recs.extend(re.sub(r"\s+", " ", r).strip() for r in records(name, data) if r and r.strip())
+    except Exception:
+        unread.append(name)
+
+for root, dirs, files in os.walk(workdir):
+    rel = os.path.relpath(root, workdir).lower().split(os.sep)
+    if len(rel) > 7:
+        dirs[:] = []
+        continue
+    dirs[:] = [d for d in dirs if not d.startswith(".")]
+    if not {"output", "outputs", "deliverables"} & set(rel):
+        continue
+    for f in files:
+        p = os.path.join(root, f)
+        try:
+            if os.path.getsize(p) < MAXF:
+                take(f, open(p, "rb").read())
+        except OSError:
+            pass
+recs = list(dict.fromkeys(recs))
+
+# ---- source text copies made by the inventory
+sources = {}
+for root, _, files in os.walk(os.path.join(NOTES, "text")):
+    for f in files:
+        try:
+            sources[os.path.join(root, f)] = open(os.path.join(root, f), errors="ignore").read(600000)
+        except OSError:
+            pass
+def words(t):
+    return re.findall(r"[a-z0-9]+", t.lower())
+grams = {}
+def in_source(quote, paths):
+    q = words(quote)
+    if len(q) < 4:
+        return True  # too short to judge
+    want = [tuple(q[i:i + 4]) for i in range(len(q) - 3)]
+    for p in paths:
+        if p not in grams:
+            w = words(sources[p])
+            grams[p] = {tuple(w[i:i + 4]) for i in range(len(w) - 3)}
+        if sum(g in grams[p] for g in want) >= 0.6 * len(want):
+            return True
+    return False
+def files_of(name):
+    want = stem(name).lower()
+    exact = [p for p in sources if stem(p).lower() == want]
+    if exact:
+        return exact
+    pats = doc_patterns(name)
+    return [p for p in sources if any(x.search(stem(p)) for x in pats)]
+
+bad = {k: [] for k in ("shape", "contra", "not_met", "open", "uncited", "noclause", "noitem", "quote")}
+covered, seen, count = set(), set(), {k: 0 for k in STATUSES}
+for i, r in enumerate(rules):
+    rid = s(r.get("id")) or "row %d" % (i + 1)
+    if not s(r.get("id")) or rid in seen:
+        bad["shape"].append("%s (id missing or used twice)" % rid)
+    seen.add(rid)
+    st, src = s(r.get("status")), s(r.get("source"))
+    if st not in STATUSES:
+        bad["shape"].append("%s (status must be one of %s)" % (rid, ", ".join(STATUSES)))
+        continue
+    count[st] += 1
+    if not src or not s(r.get("quote")):
+        bad["shape"].append("%s (needs source and quote)" % rid)
+        continue
+    paths = files_of(src)
+    covered.update(paths)
+    if paths and not in_source(s(r.get("quote")), paths):
+        bad["quote"].append("%s (%s)" % (rid, src))
+    if st == "open":
+        bad["open"].append(rid)
+        continue
+    if st in ("not_met", "not_applicable") and len(s(r.get("reason"))) < 15:
+        bad["shape"].append("%s (%s needs a real reason)" % (rid, st))
+    if st == "not_applicable":
+        continue
+    if st == "not_met":
+        bad["not_met"].append("%s (%s: %s)" % (rid, src, s(r.get("quote"))[:80]))
+        continue
+    if not s(r.get("check")):
+        bad["shape"].append("%s (met needs a check)" % rid)
+    lim = r.get("limit")
+    if isinstance(lim, dict) and lim:
+        op, want, have = s(lim.get("op")), number(lim.get("value")), number(r.get("actual"))
+        if op not in OPS or want is None or have is None:
+            bad["shape"].append("%s (a numeric rule needs limit op, limit value and actual)" % rid)
+        elif not OPS[op](have, want):
+            bad["contra"].append("%s (actual %g is not %s %g)" % (rid, have, op, want))
+    pats = doc_patterns(src)
+    named = [t for t in recs if any(p.search(t) for p in pats)]
+    if unread:
+        continue  # a deliverable could not be opened here, so "not cited" would be a guess
+    if not named:
+        bad["uncited"].append("%s (%s)" % (rid, src))
+        continue
+    cp = clause_pattern(r.get("clause"))
+    if cp:
+        # the clause must stand apart from the document's own number
+        named = [t for t in named if any(cp.search(p.sub(" ", t)) for p in pats if p.search(t))]
+        if not named:
+            bad["noclause"].append("%s (%s, %s)" % (rid, src, s(r.get("clause"))))
+            continue
+    items = r.get("applies_to")
+    items = [items] if isinstance(items, str) else items if isinstance(items, list) else []
+    items = [s(x) for x in items if s(x) and s(x).lower() not in ("all", "project", "project-wide", "whole project", "every item")]
+    lost = []
+    for it in items:
+        toks = [t for t in re.split(r"[\W_]+", it) if t]
+        if toks and not any(loose(toks).search(t) for t in named):
+            lost.append(it)
+    if lost:
+        bad["noitem"].append("%s (%s: %s)" % (rid, src, ", ".join(lost[:4])))
+
+# ---- documents that state binding rules but have no row
+STRONG = re.compile(r"\b(shall|must|not exceed|no more than|prohibited|not be less than|is required|are required)\b", re.I)
+FLAG = re.compile(r"(?<![a-z])(superseded|cancel+ed|obsolete|void|withdrawn)(?![a-z])", re.I)
+try:
+    flags = {x["path"]: x.get("flag", "") for x in json.load(open(os.path.join(NOTES, "inventory.json")))}
+except Exception:
+    flags = {}
+def current(p):
+    rel = os.path.relpath(p, os.path.join(NOTES, "text"))
+    f = flags.get(rel[:-4] if rel.endswith(".txt") else rel, "")
+    return not FLAG.search(rel) and (not f or f.startswith("several revisions"))
+binding = [p for p, t in sources.items() if STRONG.search(t) and current(p)
+           and stem(p).lower() not in ("task", "readme", "brief")]
+gap = sorted(stem(p) for p in binding if p not in covered)
+
+SAY = [
+    ("contra", "are marked met, but their own numbers break the limit. Fix the design, not the ledger"),
+    ("not_met", "are not met. Change the design so that they are; if a document makes that impossible, say so in the deliverable"),
+    ("open", "are still open. Prove each from the final deliverables, then mark it"),
+    ("uncited", "are met but no deliverable names the document they come from. Cite document and clause beside the value"),
+    ("noclause", "are cited without their clause. Put the clause in the same row or paragraph as the document"),
+    ("noitem", "are cited, but not beside these items they apply to. Name the item and the source in one row or paragraph"),
+    ("quote", "have a quote that is not in the document they name. Re-read the document and correct the rule or its source"),
+    ("shape", "are incomplete"),
+]
+problems = ["Ledger: %d rule(s) %s: %s%s" % (len(bad[k]), text, "; ".join(bad[k][:8]), " and %d more" % (len(bad[k]) - 8) if len(bad[k]) > 8 else "")
+            for k, text in SAY if bad[k]]
+if len(binding) >= 3 and len(gap) > 0.3 * len(binding):
+    problems.append("Ledger: %d of the %d current documents that state binding rules have no row: %s. Add their rules, or one not_applicable row with the reason"
+                    % (len(gap), len(binding), ", ".join(gap[:10])))
+done(problems, rules=len(rules), ids=sorted(seen), records=len(recs), unread=unread[:5], binding=len(binding), gap=len(gap),
+     **count, **{"bad_" + k: len(v) for k, v in bad.items()})
+`;
+
+/**
+ * A checker for one run. It remembers the rows it has seen, so a row cannot be
+ * dropped to pass, and counts its rounds. Off, it does nothing at all.
+ */
+export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.ProcessEnv = process.env): () => Promise<string[]> {
+	const seen = new Set<string>();
+	const maxRounds = Number(env.PLE_LEDGER_ROUNDS ?? 2);
+	let rounds = 0;
+	return async () => {
+		if (!ledgerOn(env)) return [];
+		try {
+			const b64 = Buffer.from(LEDGER_CHECK).toString('base64');
+			const r = await relay('exec', {command: `echo ${b64} | base64 -d > /tmp/ple_ledger.py && python3 /tmp/ple_ledger.py ${JSON.stringify(workdir)} ${LEDGER}`, timeout_sec: 120});
+			const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {problems: string[]; stats: {ids?: string[]}};
+			const {ids = [], ...stats} = res.stats;
+			const gone = [...seen].filter((id) => !ids.includes(id));
+			for (const id of ids) seen.add(id);
+			const problems = [...res.problems];
+			if (gone.length) problems.unshift(`Ledger: ${gone.length} rule(s) were removed. Put them back, or mark them not_applicable with the reason: ${gone.slice(0, 8).join(', ')}`);
+			const blocks = problems.length > 0 && rounds < maxRounds;
+			if (blocks) rounds += 1;
+			console.error(`PLE_LEDGER ${JSON.stringify({...stats, removed: gone.length, problems: problems.length, round: rounds, blocks})}`);
+			return blocks ? problems : [];
+		} catch (err) {
+			console.error(`PLE_LEDGER failed: ${String(err).slice(0, 200)}`);
+			return [];
+		}
+	};
+}

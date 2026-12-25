@@ -94,6 +94,18 @@ on:
         options:
           - 'off'
           - 'on'
+      ledger:
+        description: 'Rule ledger (pi starter only). on = the agent keeps one row per binding rule, and is sent back while a rule is unmet or not cited.'
+        required: true
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
+      max_cost:
+        description: 'Stop the agent when its own calls reach this many US dollars (submission.yaml only, Gemini 3.5 Flash-Lite prices). The judge is extra. 0 = no limit.'
+        required: true
+        default: '1.00'
       state_mode:
         description: >-
           transcript keeps the whole conversation and caches it (run 16 showed
@@ -220,10 +232,18 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" <<'PY'
           import io, re, sys
           steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
           inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
+          ledger, cost = sys.argv[8], float(sys.argv[9])
+          if ledger not in ("on", "off") or not 0 <= cost <= 5:
+            sys.exit("::error::ledger must be on or off, and max_cost 0 to 5")
+          # Standard price per million tokens: fresh input, cached input, output
+          # (aistudio.google.com/docs/pricing, read 25 Dec 2026).
+          price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
+          if not price:
+            cost = 0
           # NVIDIA NIM rejects an output limit above about 8K tokens.
           # GLM-5.3 Flash spent all 8192 output tokens on thinking (run 46);
           # it gets the 16384 default. Other NIM models keep the 8K cap.
@@ -240,7 +260,8 @@ jobs:
               f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
               f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
               f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} "
-              f"PLE_CONTEXT_WINDOW={ctxwin} {cmd}"
+              f"PLE_CONTEXT_WINDOW={ctxwin} PLE_LEDGER={ledger} "
+              f"PLE_MAX_COST_USD={cost:g} PLE_PRICE={price} {cmd}"
           ) + s[m.end(1):]
           if "modal" in config:
             import os
