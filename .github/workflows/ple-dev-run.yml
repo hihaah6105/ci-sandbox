@@ -6,8 +6,10 @@
 # Runner size depends on repository visibility:
 #   private -> 2 vCPU,  8 GB RAM, 14 GB disk, 2,000 free minutes a month
 #   public  -> 4 vCPU, 16 GB RAM, 14 GB disk, unlimited free minutes
-# This repo is private, so minutes are metered: keep agent_minutes small for
-# plumbing tests and raise it only for real runs.
+# The PLE tasks and graders are gated and must not be shared. So in every run:
+#   - the log shows only the score, time and token counts
+#   - everything else is locked with RESULTS_PASSWORD before it is uploaded
+#   - the dataset is never put in the Actions cache, which other people can read
 #
 # Run it from the Actions tab -> "PLE dev run" -> "Run workflow".
 #
@@ -16,6 +18,7 @@
 # a file, a chat, or a commit:
 #   HF_TOKEN        - Hugging Face read token (the PLE dataset is gated)
 #   MODEL_API_KEY   - key for whichever dev model you are using
+#   RESULTS_PASSWORD - at least 20 characters; opens the locked results
 #
 name: PLE dev run
 
@@ -152,13 +155,22 @@ jobs:
           uv tool install harbor==0.20.0 --with websockets
           uv tool list
 
-      - name: Cache the Hugging Face dataset
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface
-          key: hf-ple-${{ matrix.task }}
-          restore-keys: |
-            hf-ple-
+      # Checked before anything is spent: without a working lock there is no run.
+      - name: Get ready to lock the results
+        env:
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+        run: |
+          if [ "${#RESULTS_PASSWORD}" -lt 20 ]; then
+            echo "::error::add a secret named RESULTS_PASSWORD with at least 20 characters"; exit 1
+          fi
+          command -v 7z >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq p7zip-full; }
+          cd "$RUNNER_TEMP"
+          echo test > lock-test.txt
+          7z a -mhe=on -p"$RESULTS_PASSWORD" lock-test.7z lock-test.txt >/dev/null
+          7z t -p"$RESULTS_PASSWORD" lock-test.7z >/dev/null
+          if 7z t -pwrong lock-test.7z >/dev/null 2>&1; then echo "::error::the lock does not work"; exit 1; fi
+          rm lock-test.*
+          echo "lock works"
 
       - name: Choose the model config
         run: |
@@ -187,7 +199,7 @@ jobs:
           io.open(p, "w", encoding="utf8", newline="\n").write(s)
           PY
           echo "--- active submission.yaml ---"
-          grep -E '^(name|model_api|model_base_url|serve):' submission.yaml
+          grep -E '^(name|model_api|serve):' submission.yaml
 
       # Run 10 spent 16 minutes building a task image and then died at step 1
       # on HTTP 401, because the key the kit forwards is chosen by the
@@ -243,7 +255,7 @@ jobs:
           rc=0
           uv run python eval/run.py "$GITHUB_WORKSPACE/entry" \
             --tasks "${{ matrix.task }}" \
-            2>&1 | tee "$RUNNER_TEMP/run.log" || rc=$?
+            > "$RUNNER_TEMP/run.log" 2>&1 || rc=$?
           echo "eval/run.py exit code: $rc"
           # The kit ends with a commit-readiness check that fails here because
           # this dev repo gitignores artifacts/ and we only ran one task. That
@@ -254,76 +266,75 @@ jobs:
             exit 1
           fi
 
-      # Everything needed to debug a zero without downloading the artifact zip.
-      - name: What the agent did
+      # Numbers only. Task text, agent output and grader output stay out of the log.
+      - name: Show the score
         if: always()
-        working-directory: kit
+        env:
+          TASK: ${{ matrix.task }}
         run: |
-          echo "===== results.json ====="
-          cat runs/*/results.json 2>/dev/null || echo "(none)"
-          echo
-          # When a task's own image fails to build, the kit prints only a one
-          # line note ("its image did not build: Dockerfile:306") and the real
-          # docker error is in harbor.log. Run 7 lost 46 minutes to that.
-          echo "===== harbor / build log, last 200 lines ====="
-          tail -n 200 runs/*/attempt*/harbor.log 2>/dev/null || echo "(none)"
-          echo
-          echo "===== any other build log ====="
-          find runs -maxdepth 6 -type f \( -name '*.log' -o -name 'result.json' \) \
-            -newermt '-120 minutes' 2>/dev/null | head -10 \
-            | while read -r f; do echo "----- $f -----"; tail -c 4000 "$f"; echo; done
-          echo
-          echo "===== disk ====="
-          df -h / | tail -1
-          echo
-          echo "===== what the agent left in the graded answer ====="
-          find "$GITHUB_WORKSPACE/entry/artifacts" -maxdepth 6 -type f \
-            -printf '%10s  %p\n' 2>/dev/null | head -60 || echo "(none)"
-          echo
-          echo "===== final message ====="
-          cat "$GITHUB_WORKSPACE"/entry/artifacts/*/final_message.md 2>/dev/null || echo "(none)"
-          echo
-          # The evaluator already records every tool call in trajectory.json.
-          # Summarise it rather than dumping 220 KB of JSON into the log.
-          echo "===== step-by-step trace ====="
-          python3 - <<'TRACE'
-          import glob, json
-          for path in sorted(glob.glob('runs/*/artifacts/*/trajectory.json')):
-              print(f"--- {path}")
+          mkdir -p "$RUNNER_TEMP/score"
+          python3 - <<'PY'
+          import glob, json, os, re
+          task = os.environ["TASK"]
+          out = {"task": task, "score": None, "kind": "no result"}
+          for path in sorted(glob.glob("kit/runs/*/results.json")):
               try:
-                  steps = json.load(open(path)).get('steps') or []
-              except Exception as exc:
-                  print(f"    unreadable: {exc}"); continue
-              for st in steps:
-                  who = st.get('source')
-                  calls = st.get('tool_calls') or []
-                  msg = (st.get('message') or '').replace('\n', ' ')[:160]
-                  if calls:
-                      for c in calls:
-                          arg = json.dumps(c.get('arguments') or {})[:160]
-                          print(f"  {str(st.get('step_id', '?')):>3} {str(who):<5} {c.get('function_name')} {arg}")
-                  else:
-                      print(f"  {str(st.get('step_id', '?')):>3} {str(who):<5} (no tool call) {msg}")
-              print(f"    {len(steps)} steps")
-          TRACE
+                  rows = json.load(open(path)).get("tasks") or []
+              except Exception:
+                  continue
+              for row in rows:
+                  if row.get("id") != task:
+                      continue
+                  num = lambda v: v if isinstance(v, (int, float)) else None
+                  kind = str(row.get("kind"))
+                  out["score"] = num(row.get("reward")) if row.get("measured") else None
+                  out["kind"] = kind if re.fullmatch(r"[a-z_-]{1,30}", kind) else "other"
+                  out["seconds"] = num(row.get("seconds"))
+                  tokens = row.get("tokens") or {}
+                  out["tokens"] = {k: num(tokens.get(k)) for k in ("input", "cache", "output")}
+          print(json.dumps(out, indent=2))
+          json.dump(out, open(os.path.join(os.environ["RUNNER_TEMP"], "score", "score.json"), "w"))
+          PY
+
+      - name: Lock the results
+        if: always()
+        env:
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+          TASK: ${{ matrix.task }}
+        run: |
+          [ "${#RESULTS_PASSWORD}" -ge 20 ] || { echo "no password, so nothing is kept"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/locked"
+          cp "$RUNNER_TEMP/run.log" run.log 2>/dev/null || true
+          zip -qr "$RUNNER_TEMP/ple-$TASK.zip" entry/artifacts kit/runs run.log >/dev/null 2>&1 || echo "zip exit code $?"
+          cd "$RUNNER_TEMP"
+          7z a -mhe=on -mx=1 -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" "ple-$TASK.zip" >/dev/null
+          7z t -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" >/dev/null
+          if 7z l -pwrong "locked/ple-$TASK.7z" >/dev/null 2>&1; then rm -r locked; echo "::error::not locked"; exit 1; fi
+          ls -l locked
 
       - name: Disk after run
         if: always()
         run: df -h /
 
-      - name: Upload artifacts and log
+      - name: Upload the score
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ple-${{ matrix.task }}
-          path: |
-            entry/artifacts/**
-            kit/runs/**
-            ${{ runner.temp }}/run.log
+          name: score-${{ matrix.task }}
+          path: ${{ runner.temp }}/score/score.json
           if-no-files-found: warn
           retention-days: 14
 
-  # Collect every task's reward into one summary you can read at a glance.
+      - name: Upload the locked results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locked-${{ matrix.task }}
+          path: ${{ runner.temp }}/locked/*.7z
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Collect every task's score into one summary you can read at a glance.
   summarise:
     needs: run-task
     if: always()
@@ -331,28 +342,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: score-*
           path: all
       - name: Build summary
         run: |
-          echo "## PLE dev run" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| task | reward |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---:|" >> "$GITHUB_STEP_SUMMARY"
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json, glob, os
-          rows = []
-          for m in glob.glob('all/**/manifest.json', recursive=True):
-              try:
-                  for tid, rec in json.load(open(m))['tasks'].items():
-                      rows.append((tid, rec.get('reward')))
-              except Exception:
-                  pass
-          for tid, r in sorted(set(rows)):
-              print(f"| {tid} | {r} |")
-          if rows:
-              vals = [r for _, r in rows if isinstance(r, (int, float))]
-              if vals:
-                  print(f"| **mean of {len(vals)}** | **{sum(vals)/len(vals):.4f}** |")
-          else:
-              print("| no manifest found | check the run log |")
+          import glob, json
+          rows = [json.load(open(p)) for p in sorted(glob.glob("all/**/score.json", recursive=True))]
+          print("## PLE dev run\n\n| task | score |\n|---|---:|")
+          for r in rows:
+              print(f"| {r['task']} | {'NO SCORE: ' + r['kind'] if r['score'] is None else r['score']} |")
+          got = [r["score"] for r in rows if r["score"] is not None]
+          if got:
+              print(f"| **mean of {len(got)} scored, {len(rows) - len(got)} unscored** | **{sum(got) / len(got):.4f}** |")
           PY

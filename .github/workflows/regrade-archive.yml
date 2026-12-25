@@ -1,0 +1,106 @@
+# Free check: grade the organizers' starter archive again and look at how each task lost credit.
+#
+# No agent and no AI model runs here, so it costs no API money. It uses GitHub
+# minutes and the HF_TOKEN secret this repo already has (the task files are gated).
+# These nine tasks are graded by code only, so no judge is needed.
+#
+# Where this goes: .github/workflows/regrade-archive.yml, with gate_report.py in tools/
+# Start it from: Actions -> "Regrade starter archive" -> Run workflow
+name: Regrade starter archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: 'Tasks to grade. Start with cooling-water-flush-plan alone: it should score 0.461348.'
+        required: true
+        default: 'cooling-water-flush-plan'
+        type: choice
+        options:
+          - cooling-water-flush-plan
+          - all nine
+
+permissions:
+  contents: read
+
+jobs:
+  regrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        task: ${{ fromJson(inputs.tasks == 'all nine' && '["cooling-water-flush-plan","division-26-specifications","frame-extension-method","heat-rejection-life-cycle-cost","mv-conveyance-study","data-hall-device-takeoff","roof-deck-design","seismic-diaphragm-shear","wind-diaphragm-shear"]' || '["cooling-water-flush-plan"]') }}
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          docker-images: false
+          swap-storage: false
+
+      - name: Check out this repo (for the report script)
+        uses: actions/checkout@v4
+        with:
+          path: entry
+
+      - name: Check out the starter archive
+        uses: actions/checkout@v4
+        with:
+          repository: hihaah6105/ple-agent-harness
+          ref: 76f528d53ece3936e743f0d734af5351f23b75d4
+          path: archive
+
+      - name: Check out the PLE competition kit
+        uses: actions/checkout@v4
+        with:
+          repository: google-research/ple
+          ref: main
+          path: kit
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install the kit's harbor tool
+        run: uv tool install harbor==0.20.0 --with websockets
+
+      - name: Grade the saved files
+        working-directory: kit
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          git rev-parse HEAD
+          uv run python eval/run.py --artifacts "$GITHUB_WORKSPACE/archive" \
+            --tasks "${{ matrix.task }}" --out "$RUNNER_TEMP/regrade" > "$RUNNER_TEMP/kit.log" 2>&1 \
+            || echo "run.py exit code $?"
+          # The kit's log can quote the gated grader, so it is never shown, in a private repo or a public one.
+          test -f "$RUNNER_TEMP/regrade/results.json" || { echo "::error::nothing was graded"; exit 1; }
+
+      - name: Report how credit was lost
+        run: |
+          OUT="$RUNNER_TEMP/regrade"
+          mkdir -p "$RUNNER_TEMP/keep"
+          SCORER=$(find "$OUT" ~/.cache -path "*${{ matrix.task }}*" -name paper_score.py -print -quit)
+          VERIFIER=$(find "$OUT" -type d -path "*${{ matrix.task }}*" -name verifier -print | sort | tail -n 1)
+          echo "scorer: $SCORER"; echo "verifier: $VERIFIER"
+          {
+            echo '```'
+            if [ -n "$SCORER" ] && [ -n "$VERIFIER" ]; then
+              python3 entry/tools/gate_report.py "$VERIFIER" "$SCORER" "${{ matrix.task }}"
+            else
+              echo "${{ matrix.task }}: grader output or scoring file not found"
+            fi
+            python3 entry/tools/gate_report.py --scores "$OUT/results.json"
+            echo '```'
+          } | tee "$RUNNER_TEMP/keep/report.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # Only the short report is kept: counts and scores, never
+      # task text or rule names. The gated graders and their raw output are not uploaded.
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regrade-${{ matrix.task }}
+          path: ${{ runner.temp }}/keep/
+          if-no-files-found: warn
+          retention-days: 14
