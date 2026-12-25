@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const R = path.join(path.dirname(fileURLToPath(import.meta.url)), '..') + '/';
-const {LEDGER, ledgerChecker} = await import(R + 'ledger.ts');
+const {LEDGER, ledgerChecker, notesSaver, proofProblems, runProof} = await import(R + 'ledger.ts');
 const {registerChecklist} = await import(R + 'checklist.ts');
 
 let execs = 0;
@@ -147,6 +147,71 @@ console.log('== E. Rounds, removed rows, stop check');
   const off = await stop({}), on = await stop({PLE_LEDGER: 'on'});
   ok('E3 stop check, off: no ledger words in prompt or send-back', !/ledger/i.test(off.prompt + off.text), off.text);
   ok('E4 stop check, on: prompt note and send-back', /Rule ledger:/.test(on.prompt) && /no deliverable names/.test(on.text), on.text);
+}
+console.log('== F. "Met" needs a check that reads the files');
+{
+  const AUDIT = NOTES + '/audit.py';
+  const CSV = 'item,velocity,material,source\n' + ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'].map((c, i) => `${c},${5.2 + i / 10},copper,s3.2.1\n`).join('');
+  const three = [rule(), HOLD, FLOW];
+  const proof = async (files, script, rules = three) => {
+    const wd = task(files, rules);
+    if (script) writeFileSync(AUDIT, script);
+    const p = await runProof(relay, wd, AUDIT);
+    return {...p, say: proofProblems(p).join('\n')};
+  };
+  const head = 'import csv,sys\nrows=list(csv.DictReader(open(sys.argv[1]+"/r.csv")))\n';
+  const real = head + 'for r in rows: print("PASS" if 5<=float(r["velocity"])<=9 else "FAIL","R1",r["item"],r["velocity"])\n' +
+    'print("PASS" if len(rows)==6 else "FAIL","R2: all six rows")\nprint("PASS" if all(r["material"]=="copper" for r in rows) else "FAIL","R3 material")\n';
+  let q = await proof({'r.csv': CSV}, real);
+  ok('F1 real checks of a number, a row count and a word are accepted', q.pass === 8 && !q.fails.length && q.say === '' && q.copies >= 3, q);
+  q = await proof({'r.csv': CSV}, head + 'for r in rows: print("PASS R1",r["item"])\nprint("PASS R2")\nprint("PASS R3")\n');
+  ok('F2 PASS lines typed in, even in a loop over the rows, are refused', /R1, R2, R3/.test(q.say) && /not checking the files/.test(q.say), q);
+  q = await proof({'r.csv': CSV}, real.replace('"R2: all', '"R22: all'));
+  ok('F3 a met rule with no line of its own is named', /their id: R2\./.test(q.say), q);
+  q = await proof({'r.csv': CSV.replace('C3,5.4', 'C3,4.4')}, real);
+  ok('F4 a FAIL is reported', q.fails.length === 1 && /C3/.test(q.fails[0]), q);
+  q = await proof({'r.csv': CSV}, 'raise SystemExit(1/0)\n');
+  ok('F5 a crash is reported', q.crashed && /ZeroDivisionError/.test(q.tail), q);
+  q = await proof({'r.csv': CSV}, undefined);
+  ok('F6 no script', !q.exists && !q.crashed && q.pass === 0, q);
+  {
+    const wd = task({'x.txt': 'x'}, three);
+    py(`import openpyxl,io,zipfile\nw=openpyxl.Workbook()\nfor l in ${JSON.stringify(CSV.trim().split('\n').map((l) => l.split(',')))}: w.active.append([float(c) if c[0].isdigit() else c for c in l])\nb=io.BytesIO();w.save(b)\nz=zipfile.ZipFile(${JSON.stringify(wd + '/output/submission.zip')},"w");z.writestr("r.xlsx",b.getvalue());z.close()`);
+    writeFileSync(AUDIT, 'import sys,io,zipfile,openpyxl\nz=zipfile.ZipFile(sys.argv[1]+"/submission.zip")\nws=openpyxl.load_workbook(io.BytesIO(z.read("r.xlsx"))).active\nrows=list(ws.values)[1:]\n' +
+      'print("PASS" if all(5<=r[1]<=9 for r in rows) else "FAIL","R1")\nprint("PASS R2")\nprint("PASS" if len(rows)==6 else "FAIL","R3")\n');
+    const before = readFileSync(wd + '/output/submission.zip');
+    const p = await runProof(relay, wd, AUDIT);
+    ok('F7 a workbook inside a zip is altered too, and the real file is left alone', p.fixed.join() === 'R2' && p.copies >= 3 && before.equals(readFileSync(wd + '/output/submission.zip')), p);
+  }
+  {
+    const wd = task({'r.csv': CSV}, three);
+    writeFileSync(AUDIT, real);
+    const lines = [], old = console.error;
+    console.error = (x) => lines.push(x);
+    const save = notesSaver(relay, [LEDGER, AUDIT]);
+    await save();
+    const first = lines.length;
+    await save();
+    console.error = old;
+    const back = lines.filter((l) => l.includes('ledger.json')).map((l) => l.split(' ')[3]).join('');
+    ok('F8 the ledger is saved in the log, whole, once per change', first === lines.length && Buffer.from(back, 'base64').toString() === readFileSync(LEDGER, 'utf8') && lines.every((l) => l.length < 1900), lines.length);
+  }
+  {
+    const wd = task({'r.csv': CSV}, three);
+    writeFileSync(NOTES + '/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: 'not in the brief at all, ever', target: 'output/r.csv', status: 'open'}]}));
+    const h = {};
+    registerChecklist({on: (e, f) => (h[e] ??= []).push(f)}, relay, wd, {PLE_LEDGER: 'on', PLE_CHECKLIST_SENDBACKS: '1'});
+    const ev = {prompt: 'Write output/r.csv listing the velocity.', systemPromptOptions: {}};
+    for (const f of h.before_agent_start) await f(ev);
+    const stop = async () => { let r; for (const f of h.agent_before_settle) r = (await f({outcome: 'completed'})) ?? r; return r?.entries?.[0]?.content ?? ''; };
+    const a = await stop(), b = await stop();
+    writeFileSync(AUDIT, head + 'print("PASS R1")\nprint("PASS R2")\n');
+    const c = await stop();
+    writeFileSync(AUDIT, real);
+    const d = await stop();
+    ok('F9 send-backs used up: the self-check is still asked for', /check 1 of 1/.test(a) && /open problem/.test(b) && /audit\.py/.test(b), [a, b]);
+    ok('F10 then typed-in PASS lines are sent back, and real ones end the run', /not checking the files/.test(c) && /R3/.test(c) && d === '', [c, d]);
+  }
 }
 rmSync(BASE, {recursive: true, force: true});
 rmSync(NOTES, {recursive: true, force: true});

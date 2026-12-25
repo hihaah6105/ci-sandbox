@@ -23,7 +23,7 @@ export const LEDGER_NOTE = `
 Rule ledger:
 1. Before designing, write ${LEDGER} as {"rules": [...]}, one row for each binding rule in the project documents (limits, required methods, clearances, ratings, exclusions, deadlines). Start with the rules that apply to the whole project, because missing one of those spoils every item.
 2. Fields: id ("R1", ...); source (document file name); clause (section or paragraph number, or "" if it has none); quote (the rule's exact words); applies_to ("all", or a list of item names as they appear in your deliverables); check (how you prove it); status (open, met, not_met or not_applicable); reason (needed for not_met and not_applicable). For a numeric rule also give limit ({"op": "<=", "value": 50}; op is one of <=, <, >=, >, ==) and actual (your worst-case value, in the same unit).
-3. Design from the ledger. Mark a rule met only after recomputing it from the final deliverables. If two documents conflict, the row for the one that does not govern is not_applicable, and its reason names the one that does.
+3. Design from the ledger. Mark a rule met only after a script has recomputed it from the final deliverables: write that script at /tmp/ple_notes/audit.py while you design, not at the end. It takes the output folder as its first argument (sys.argv[1]), opens the deliverables there (inside the zip too), recomputes each value from the project's input data, and prints one line per rule and item: PASS or FAIL, the rule id, the item, the recomputed value and the limit, such as "PASS R3 item-7 41.2 <= 50". A FAIL means the design changes. Never print a result the script did not compute. If two documents conflict, the row for the one that does not govern is not_applicable, and its reason names the one that does.
 4. Cite every met rule in a deliverable: the same table row or paragraph names the document and the clause, and names the item when the rule is for particular items. A correct value without its source counts as unfinished.
 5. Never delete a ledger row. When you stop, the ledger is compared with the documents and your deliverables, and you are sent back for rules that are open, not met or not cited.`;
 
@@ -327,6 +327,195 @@ if len(binding) >= 3 and len(gap) > 0.3 * len(binding):
 done(problems, rules=len(rules), ids=sorted(seen), records=len(recs), unread=unread[:5], binding=len(binding), gap=len(gap),
      **count, **{"bad_" + k: len(v) for k, v in bad.items()})
 `;
+
+/**
+ * Rung 6b (first paid trial, one run): the model marked every rule met at every
+ * stop while many of its values were wrong, so "met" now needs a check that ran.
+ * This runs the model's own audit.py on the deliverables, then on copies with
+ * the numbers raised, the numbers lowered, the words replaced, or rows removed. A rule whose
+ * line stays PASS on all of them is not computed from the files. A copy that
+ * crashes the script says nothing. It cannot tell a wrong formula from a right one.
+ */
+const PROOF = String.raw`
+import csv, io, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+workdir, ledger, audit = sys.argv[1:4]
+MAXF = 20_000_000
+LINE = re.compile(r"^\s*(PASS|FAIL)\b[\s:|-]*(.*)$")
+
+def outputs():
+    found = []
+    for root, dirs, files in os.walk(workdir):
+        depth = 0 if root == workdir else os.path.relpath(root, workdir).count(os.sep) + 1
+        dirs[:] = [] if depth > 5 else [d for d in dirs if not d.startswith(".")]
+        if os.path.basename(root).lower() in ("output", "outputs", "deliverables"):
+            size = sum(os.path.getsize(os.path.join(a, f)) for a, _, fs in os.walk(root) for f in fs)
+            if size:
+                found.append((depth, root, size))
+            dirs[:] = []
+    return min(found)[1:] if found else (workdir, None)
+
+def run(folder, seconds):
+    try:
+        p = subprocess.run([sys.executable, audit, folder], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=seconds, cwd=os.path.dirname(audit))
+        text = p.stdout.decode("utf8", "replace")
+    except subprocess.TimeoutExpired:
+        return None, "Traceback: the script did not finish in %d s" % seconds
+    except Exception as e:
+        return None, "Traceback: %s" % e
+    return (None if "Traceback (most recent call last)" in text else text), text
+
+def verdicts(text, ids):
+    # rule id -> [passes, fails]; the id must be the first word of the line
+    out = {}
+    for line in text.splitlines():
+        m = LINE.match(line)
+        word = re.match(r"[\w.-]+", m.group(2)) if m else None
+        rid = word.group(0).rstrip(".-") if word else None
+        if rid in ids:
+            out.setdefault(rid, [0, 0])[m.group(1) == "FAIL"] += 1
+    return out
+
+NUM = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?![\w])")
+def change(v, how):
+    if isinstance(v, bool) or v is None or how == "fewer":
+        return v
+    if isinstance(v, (int, float)):
+        return v if how == "words" else v * 7.3 + 1000 if how == "up" else v / 97.0
+    v = str(v)
+    if how == "words":
+        return v if re.fullmatch(r"\s*[-+]?[\d.,]*\s*%?", v) else "zzz"
+    return NUM.sub(lambda m: "%.4f" % change(float(m.group(0).replace(",", "")), how), v)
+
+def alter(name, data, how):
+    low = name.lower()
+    if low.endswith(".zip"):
+        src, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for n in src.namelist():
+                if not n.endswith("/"):
+                    z.writestr(n, alter(n, src.read(n), how))
+        return buf.getvalue()
+    if low.endswith((".csv", ".tsv")):
+        sep = "\t" if low.endswith(".tsv") else ","
+        rows = list(csv.reader(io.StringIO(data.decode("utf8", "replace")), delimiter=sep))
+        rows = rows[:1 + len(rows) // 3] if how == "fewer" else rows
+        buf = io.StringIO()
+        # the header and the first column (row names) stay, so rows can be found
+        csv.writer(buf, delimiter=sep, lineterminator="\n").writerows(
+            [r if i == 0 else r[:1] + [change(c, how) for c in r[1:]] for i, r in enumerate(rows)])
+        return buf.getvalue().encode()
+    if low.endswith(".xlsx"):
+        import openpyxl
+        wb, buf = openpyxl.load_workbook(io.BytesIO(data)), io.BytesIO()
+        for ws in wb.worksheets:
+            if how == "fewer" and ws.max_row > 3:
+                ws.delete_rows(2 + ws.max_row // 3, ws.max_row)
+            for i, row in enumerate(ws.iter_rows()):
+                for c in row[1:] if i else ():
+                    if c.value is not None and type(c).__name__ != "MergedCell":
+                        c.value = change(c.value, how)
+        wb.save(buf)
+        return buf.getvalue()
+    if low.endswith(".json"):
+        def walk(x):
+            return {k: walk(v) for k, v in x.items()} if isinstance(x, dict) else [walk(v) for v in (x[:len(x) // 3] if how == "fewer" else x)] if isinstance(x, list) else change(x, how)
+        return json.dumps(walk(json.loads(data))).encode()
+    if low.endswith((".md", ".txt")):
+        text = data.decode("utf8", "replace")
+        if how == "fewer":
+            return text[:len(text) // 3].encode()
+        return (re.sub(r"[A-Za-z]{3,}", "zzz", text) if how == "words" else change(text, how)).encode()
+    return data
+
+try:
+    data = json.load(open(ledger, encoding="utf8"))
+    rules = [r for r in (data.get("rules") if isinstance(data, dict) else data) if isinstance(r, dict)]
+except Exception:
+    rules = []
+ids = {str(r.get("id")) for r in rules if r.get("id")}
+met = [str(r.get("id")) for r in rules if r.get("id") and r.get("status") == "met"]
+folder, size = outputs()
+text, shown = run(folder, 90) if os.path.isfile(audit) else (None, "")
+res = {"exists": os.path.isfile(audit), "crashed": text is None and os.path.isfile(audit), "tail": shown[-1500:],
+       "pass": 0, "fails": [], "met": len(met), "unproved": [], "fixed": [], "copies": 0}
+if text is not None:
+    lines = [m for m in map(LINE.match, text.splitlines()) if m]
+    res["pass"] = sum(m.group(1) == "PASS" for m in lines)
+    res["fails"] = [m.group(0).strip()[:300] for m in lines if m.group(1) == "FAIL"]
+    base = verdicts(text, ids)
+    res["unproved"] = [i for i in met if i not in base]
+    same = {i for i in met if i in base and not base[i][1]}
+    if same and size and size < MAXF:
+        for how in ("up", "down", "words", "fewer"):
+            top = tempfile.mkdtemp(prefix="ple_alter_")
+            try:
+                for a, _, fs in os.walk(folder):
+                    for f in fs:
+                        src = os.path.join(a, f)
+                        dst = os.path.join(top, os.path.relpath(src, folder))
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        raw = open(src, "rb").read()
+                        try:
+                            raw = alter(f, raw, how)
+                        except Exception:
+                            pass
+                        open(dst, "wb").write(raw)
+                changed, _ = run(top, 40)
+            finally:
+                shutil.rmtree(top, ignore_errors=True)
+            if changed is None:
+                continue
+            res["copies"] += 1
+            now = verdicts(changed, ids)
+            same = {i for i in same if i in now and not now[i][1]}
+        if res["copies"]:
+            res["fixed"] = sorted(same)
+print(json.dumps(res))
+`;
+
+export interface Proof {exists: boolean; crashed: boolean; tail: string; pass: number; fails: string[]; met: number; unproved: string[]; fixed: string[]; copies: number}
+
+/** Runs the model's audit script and tests whether its PASS lines depend on the deliverables. */
+export async function runProof(relay: Relay, workdir: string, audit: string): Promise<Proof | undefined> {
+	try {
+		const b64 = Buffer.from(PROOF).toString('base64');
+		const r = await relay('exec', {command: `echo ${b64} | base64 -d > /tmp/ple_proof.py && python3 /tmp/ple_proof.py ${JSON.stringify(workdir)} ${LEDGER} ${audit}`, timeout_sec: 300});
+		const p = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as Proof;
+		console.error(`PLE_PROOF ${JSON.stringify({pass: p.pass, fail: p.fails.length, crashed: p.crashed, met: p.met, unproved: p.unproved.length, fixed: p.fixed.length, copies: p.copies})}`);
+		return p;
+	} catch (err) {
+		console.error(`PLE_PROOF failed: ${String(err).slice(0, 200)}`);
+		return undefined;
+	}
+}
+
+/** What still stops "met" from being accepted, as lines for the send-back. */
+export function proofProblems(p: Proof): string[] {
+	const out: string[] = [];
+	const some = (ids: string[]) => ids.slice(0, 12).join(', ') + (ids.length > 12 ? ` and ${ids.length - 12} more` : '');
+	if (p.fixed.length) out.push(`These rules print PASS even when the values in your files are changed, so the script is not checking the files: ${some(p.fixed)}. Read the value from the deliverable, recompute it, and compare.`);
+	if (p.unproved.length) out.push(`These rules are marked met, but the script prints no line that starts with PASS or FAIL and their id: ${some(p.unproved)}. Add a real check, or set the rule back to open.`);
+	return out;
+}
+
+/** Copies the ledger and the audit script into the run log, so they outlive the task container. */
+export function notesSaver(relay: Relay, files: string[]): () => Promise<void> {
+	const last = new Map<string, string>();
+	return async () => {
+		for (const path of files) {
+			try {
+				const b64 = (await relay('read_file', {path})).content_b64 ?? '';
+				if (!b64 || b64 === last.get(path) || b64.length > 400_000) continue;
+				last.set(path, b64);
+				const parts = b64.match(/.{1,1600}/g) ?? [];
+				parts.forEach((part, i) => console.error(`PLE_SAVE ${path} ${i + 1}/${parts.length} ${part}`));
+			} catch {
+				// not written yet
+			}
+		}
+	};
+}
 
 /**
  * A checker for one run. It remembers the rows it has seen, so a row cannot be

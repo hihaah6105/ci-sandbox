@@ -17,7 +17,7 @@
  * model's own claims with the instruction, the tool log, or the files it wrote.
  */
 import {consistencyProblems} from './consistency.ts';
-import {LEDGER_NOTE, ledgerChecker, ledgerOn} from './ledger.ts';
+import {LEDGER, LEDGER_NOTE, ledgerChecker, ledgerOn, notesSaver, proofProblems, runProof} from './ledger.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {requiredOutputs} from './writecheck.ts';
 
@@ -537,6 +537,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	let instruction = '';
 	let sendbacks = 0;
 	const ledgerProblems = ledgerChecker(relay, workdir, env);
+	const saveNotes = notesSaver(relay, [LEDGER, AUDIT]);
 	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
@@ -695,6 +696,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const started = Date.now();
 	let auditAsked = false;
 	let auditFails = 0;
+	let fewest = Infinity;
 	/** Share of the time (or, with no time cap, step) budget still unused. */
 	const left = (): number =>
 		auditMinutes > 0 ? 1 - (Date.now() - started) / (auditMinutes * 60_000) : 1 - turns / auditMaxSteps;
@@ -702,7 +704,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		entries: [{type: 'custom_message' as const, customType: 'ple-checklist', content, display: true}],
 		continue: true,
 	});
-	const audit = async () => {
+	const audit = async (openProblems = 0) => {
 		if (!auditOn) return;
 		const share = left();
 		if (!auditAsked) {
@@ -710,33 +712,53 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			auditAsked = true;
 			console.error(`PLE_AUDIT asked ${JSON.stringify({left: Math.round(share * 100) / 100})}`);
 			return auditSendBack(
-				`Your files are in place and the checklist is complete, and about ${Math.round(share * 100)}% of your time is still unused. ` +
+				(openProblems
+					? `The checklist still has ${openProblems} open problem(s), and about ${Math.round(share * 100)}% of your time is still unused. Your next reply must call a tool. `
+					: `Your files are in place and the checklist is complete, and about ${Math.round(share * 100)}% of your time is still unused. `) +
 				`Use it to find your own mistakes before you stop. Write ${AUDIT} : a Python script that opens your deliverable files as they are on disk ` +
 				`(inside the zip too, if you submit one) and tests every row or value against every requirement, limit and rule you collected ` +
 				`(your constraint register, checklist and notes): each limit a value must meet, each value that must be recomputed from the inputs ` +
 				`and agree with what you wrote, and each total or cross-reference between files. Print one line per check, starting with PASS or FAIL, ` +
-				`naming the requirement, its source document and the values compared. Run it, fix every FAIL in the deliverables themselves ` +
+				`naming ${ledgerOn(env) ? 'the ledger rule id first, then the item' : 'the requirement, its source document'} and the values compared. ` +
+				`${ledgerOn(env) ? 'The script takes the output folder as sys.argv[1]. The harness also runs it on altered copies of your files, where a real check must stop passing. ' : ''}Run it, fix every FAIL in the deliverables themselves ` +
 				`(not by loosening the check), run it again, then stop. The harness runs it again when you stop.`,
 			);
 		}
-		const raw = await exec(`test -f ${AUDIT} && timeout 100 python3 ${AUDIT} 2>&1 | tail -c 20000; echo "__exit=$?"`).catch(() => '');
-		const lines = raw.split('\n');
-		const pass = lines.filter((l) => /^\s*PASS\b/.test(l)).length;
-		const fails = lines.filter((l) => /^\s*FAIL\b/.test(l));
-		const crashed = /Traceback \(most recent call last\)/.test(raw);
-		console.error(`PLE_AUDIT run ${JSON.stringify({pass, fail: fails.length, crashed, left: Math.round(share * 100) / 100})}`);
-		if ((fails.length === 0 && pass > 0 && !crashed) || auditFails >= auditRounds || share < 0.1) return;
+		let raw = '';
+		let pass = 0;
+		let fails: string[] = [];
+		let crashed = false;
+		let unproved: string[] = [];
+		const proof = ledgerOn(env) ? await runProof(relay, workdir, AUDIT) : undefined;
+		if (proof) {
+			({pass, fails, crashed, tail: raw} = proof);
+			unproved = proofProblems(proof);
+		} else {
+			raw = await exec(`test -f ${AUDIT} && timeout 100 python3 ${AUDIT} 2>&1 | tail -c 20000; echo "__exit=$?"`).catch(() => '');
+			const lines = raw.split('\n');
+			pass = lines.filter((l) => /^\s*PASS\b/.test(l)).length;
+			fails = lines.filter((l) => /^\s*FAIL\b/.test(l));
+			crashed = /Traceback \(most recent call last\)/.test(raw);
+		}
+		console.error(`PLE_AUDIT run ${JSON.stringify({pass, fail: fails.length, crashed, unproved: unproved.length, left: Math.round(share * 100) / 100})}`);
+		if ((fails.length === 0 && pass > 0 && !crashed && !unproved.length) || share < 0.1) return;
+		// Past the usual rounds, go on only while the FAIL count keeps falling.
+		const count = crashed || !pass ? Infinity : fails.length + (proof ? proof.fixed.length + proof.unproved.length : 0);
+		const better = count < fewest;
+		fewest = Math.min(fewest, count);
+		if (auditFails >= auditRounds && !(better && auditFails < auditRounds + 4)) return;
 		auditFails += 1;
-		const why = !raw.includes('PASS') && !fails.length && !crashed
+		const why = !pass && !fails.length && !crashed
 			? `${AUDIT} is missing or printed no PASS or FAIL lines. Write it as described, run it, and fix what it finds.`
 			: crashed
 			? `${AUDIT} crashed:\n${raw.slice(-1500)}\nFix the script so it runs, then fix every FAIL it reports.`
-			: `${AUDIT} reports ${fails.length} FAIL line(s) (and ${pass} PASS). Fix each one in the deliverable files, not in the check, then run it again:\n- ${fails.slice(0, 12).map((l) => l.trim().slice(0, 300)).join('\n- ')}`;
-		return auditSendBack(`You stopped, but your own requirement check does not pass (audit ${auditFails} of ${auditRounds}). Your next reply must call a tool. ${why}`);
+			: `${AUDIT} reports ${fails.length} FAIL line(s) (and ${pass} PASS). Fix each one in the deliverable files, not in the check, then run it again:\n- ${[...fails.slice(0, 12).map((l) => l.trim().slice(0, 300)), ...unproved].join('\n- ')}`;
+		return auditSendBack(`You stopped, but your own requirement check does not pass (audit round ${auditFails}). Your next reply must call a tool. ${why}`);
 	};
 
 	pi.on('agent_before_settle', async (event) => {
 		if (event.outcome !== 'completed') return;
+		if (ledgerOn(env)) await saveNotes();
 		const missing = await missingOutputs();
 		if (missing.length) console.error(`PLE_CHECKLIST missing_outputs ${JSON.stringify(missing.length)}`);
 		const text = await readChecklist();
@@ -776,7 +798,9 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		console.error(`PLE_CHECKLIST report ${JSON.stringify(report)}`);
 		const blocking = mode === 'verify' ? problems : problems.filter((p) => !p.startsWith('[logged only]'));
 		if (blocking.length === 0) return audit();
-		if (sendbacks >= maxSendbacks) return;
+		// First paid trial: all send-backs were used in under 4 minutes, so the
+		// audit never ran with 96% of the time left. It now runs either way.
+		if (sendbacks >= maxSendbacks) return audit(blocking.length);
 		sendbacks += 1;
 		// Runs 38/39: models answered long send-backs with text only. Lead with
 		// one concrete next action and keep the list short.
