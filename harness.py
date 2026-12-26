@@ -43,6 +43,7 @@ import time
 from typing import Any
 
 import pacer
+import review
 import taskbridge
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -80,6 +81,22 @@ MAX_COST = float(os.environ.get("PLE_MAX_COST_USD") or 0)
 PRICE = [float(x) for x in (os.environ.get("PLE_PRICE") or "0,0,0").split(",")]
 if MAX_COST > 0 and (len(PRICE) != 3 or min(PRICE) <= 0):
   raise ValueError("PLE_MAX_COST_USD needs PLE_PRICE=input,cached,output")
+# Pi 1.1.0 predates these models. With UNKNOWN_MODEL, Pi would drop every picture
+# they are shown and compact at 128K tokens. The limits are the ones the official
+# pi-opus README gives; "reasoning" stays unset, as it says, because Pi 1.1.0
+# would then send a token budget that these models refuse with a 400.
+GEMINI_4 = {
+    "input": ["text", "image"],
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
+}
+KNOWN_MODELS = {
+    "gemini-4-argon": GEMINI_4,
+    "gemini-4-carbon": GEMINI_4,
+    "gemini-4-neon": GEMINI_4,
+    "gemini-4-hydrogen": GEMINI_4,
+    "gemini-helium": GEMINI_4,
+}
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"
@@ -185,7 +202,7 @@ def configure(
   # `pi --list-models` reads the provider here
   models.write_text(json.dumps({"providers": {name: config}}))
   if not in_catalog(name, model, env):
-    config["models"] = [{"id": model, "name": model, **UNKNOWN_MODEL}]
+    config["models"] = [{"id": model, "name": model, **KNOWN_MODELS.get(model, UNKNOWN_MODEL)}]
     models.write_text(json.dumps({"providers": {name: config}}))
   settings = {
       "defaultProjectTrust": "never",
@@ -211,6 +228,8 @@ class Run:
   def __init__(self, session: taskbridge.Session, model: str):
     self.session, self.model, self.replies = session, model, 0
     self.cost, self.over_budget = 0.0, asyncio.Event()
+    # A review pass gets a share of the budget, and its replies are not the answer.
+    self.limit, self.answers = MAX_COST, True
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -226,7 +245,7 @@ class Run:
           for b in message.get("content") or []
           if b.get("type") == "text"
       )
-      if text.strip():
+      if text.strip() and self.answers:
         self.session.final_message = text.strip()
       if message.get("stopReason") == "error":
         await self.session.log(
@@ -239,7 +258,7 @@ class Run:
           + u.get("cacheRead", 0) * PRICE[1]
           + u.get("output", 0) * PRICE[2]
       ) / 1e6
-      if 0 < MAX_COST <= self.cost:
+      if 0 < self.limit <= self.cost:
         self.over_budget.set()
       await self.session.usage(
           self.model,
@@ -270,8 +289,10 @@ class Run:
       await self.on_event(event)
 
 
-async def until_over_budget(run: Run, work: Any) -> Any:
-  """Awaits `work`, or cancels it when `run` reaches the cost limit.
+async def until_over_budget(
+    run: Run, work: Any, seconds: float | None = None
+) -> Any:
+  """Awaits `work`, or cancels it at the cost limit or after `seconds`.
 
   Cancelling `taskbridge.run_process` stops Pi and its children. Files already
   written are still graded.
@@ -279,6 +300,7 @@ async def until_over_budget(run: Run, work: Any) -> Any:
   Args:
     run: The run whose cost is tracked.
     work: Coroutine that runs Pi.
+    seconds: Time this pass may take, or `None` for no limit of its own.
 
   Returns:
     The result of `work`, or `None` if it was stopped.
@@ -286,16 +308,71 @@ async def until_over_budget(run: Run, work: Any) -> Any:
   task = asyncio.ensure_future(work)
   limit = asyncio.ensure_future(run.over_budget.wait())
   try:
-    await asyncio.wait({task, limit}, return_when=asyncio.FIRST_COMPLETED)
+    await asyncio.wait(
+        {task, limit}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED
+    )
     if task.done():
       return task.result()
-    await run.session.log(f"dev: stopped at the cost limit, ${run.cost:.2f}")
+    why = "cost limit" if limit.done() else "time share of this pass"
+    await run.session.log(f"dev: stopped at the {why}, ${run.cost:.2f}")
     return None
   finally:
     limit.cancel()
     if not task.done():
       task.cancel()
       await asyncio.wait({task})
+
+
+async def review_and_revise(
+    session: taskbridge.Session, run: Run, launch: Any, scratch: pathlib.Path
+) -> None:
+  """Has a second Pi check the files with an empty memory, then the first revise.
+
+  Args:
+    session: Active task session.
+    run: The run, whose cost and final message carry over.
+    launch: `launch(prompt, extra_args, extra_env, seconds)` runs one Pi pass.
+    scratch: Folder on this side for the instruction file.
+  """
+  left = session.time_left()
+  if left is not None and left < review.MIN_LEFT_SEC:
+    return await session.log("review: skipped, too little time left")
+  if MAX_COST > 0 and run.cost > 0.85 * MAX_COST:
+    return await session.log("review: skipped, too little budget left")
+  check = review.Review(session)
+  if not await check.hide():
+    return await session.log("review: skipped, no deliverables")
+  start, run.answers = run.cost, False
+  if MAX_COST > 0:
+    run.limit = run.cost + review.REVIEW_SHARE * (MAX_COST - run.cost)
+  try:
+    await launch(
+        check.prompt(),
+        ["--no-session", "--append-system-prompt", review.NOTE],
+        {k: "off" for k in (
+            "PLE_CHECKLIST", "PLE_LEDGER", "PLE_WRITECHECK", "PLE_DRAFT")},
+        1800 if left is None else min(1800, review.REVIEW_SHARE * left),
+    )
+    prompt = await check.findings()
+  finally:
+    run.answers, run.limit = True, MAX_COST
+    await check.restore_notes()
+  await session.log(f"review: cost ${run.cost - start:.2f}")
+  if not prompt:
+    return await session.log("review: nothing to revise")
+  task_file = scratch / "instruction.md"
+  task_file.write_text(session.instruction, encoding="utf-8")
+  await launch(
+      prompt,
+      ["--continue", "--append-system-prompt", note(session)],
+      {
+          "PLE_INSTRUCTION_FILE": str(task_file),
+          "PLE_CHECKLIST_SENDBACKS": "1",
+          "PLE_AUDIT": "off",
+      },
+      None,
+  )
+  await check.keep_better()
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -362,7 +439,6 @@ async def solve(session: taskbridge.Session) -> str:
           "--print",
           "--mode",
           "json",
-          "--no-session",
           "-nc",
           "-ns",
           "-np",
@@ -375,28 +451,49 @@ async def solve(session: taskbridge.Session) -> str:
           model,
           "--thinking",
           THINKING,
-          "--append-system-prompt",
-          note(session),
+          "--session-dir",
+          str(pathlib.Path(scratch) / "sessions"),
       ]
       run = Run(session, model)
-      done = await until_over_budget(
-          run,
-          taskbridge.run_process(
-              argv,
-              session,
-              env=env,
-              cwd=str(work),
-              on_line=run.on_line,
-              stdin=session.instruction.encode(),
-              stop_before_sec=STOP_BEFORE_SEC,
-              log_prefix="pi: ",
-          ),
+
+      async def launch(prompt, extra_args, extra_env, seconds):
+        run.over_budget.clear()
+        return await until_over_budget(
+            run,
+            taskbridge.run_process(
+                argv + extra_args,
+                session,
+                env={**env, **extra_env},
+                cwd=str(work),
+                on_line=run.on_line,
+                stdin=prompt.encode(),
+                stop_before_sec=STOP_BEFORE_SEC,
+                log_prefix="pi: ",
+            ),
+            seconds,
+        )
+
+      seconds, left = None, session.time_left()
+      if review.ON:
+        run.limit = review.FIRST_SHARE * MAX_COST
+        seconds = None if left is None else review.FIRST_SHARE * left
+      done = await launch(
+          session.instruction,
+          ["--append-system-prompt", note(session)]
+          + ([] if review.ON else ["--no-session"]),
+          {},
+          seconds,
       )
+      if review.ON and run.replies:
+        try:
+          await review_and_revise(session, run, launch, pathlib.Path(scratch))
+        except (taskbridge.TaskError, ValueError, KeyError, OSError) as exc:
+          await session.log(f"review: failed, {str(exc)[:300]}")
   if MAX_COST > 0:
     await session.log(f"dev: agent cost ${run.cost:.2f} of ${MAX_COST:.2f}")
   if not run.replies:
     raise RuntimeError(
-        f"pi exited with {done.code} before the model answered:"
-        f" {done.stderr[-2000:]}"
+        f"pi exited with {done.code if done else 'no code'} before the model answered:"
+        f" {done.stderr[-2000:] if done else ''}"
     )
   return session.final_message or "(pi stopped without a final message)"

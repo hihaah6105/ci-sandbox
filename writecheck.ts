@@ -18,6 +18,7 @@
  * first complete draft of every deliverable now and improve it afterwards.
  * PLE_DRAFT=off turns it off (default on).
  */
+import {readFileSync} from 'node:fs';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import type {Relay} from './checklist.ts';
 
@@ -262,6 +263,8 @@ export function requiredOutputs(instruction: string, workdir: string): string[] 
 
 export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
 	if ((env.PLE_WRITECHECK || 'on') !== 'on') return;
+	// After a review the prompt is the reviewer's findings, not the task (review.py).
+	const task = (prompt?: string) => (env.PLE_INSTRUCTION_FILE ? readFileSync(env.PLE_INSTRUCTION_FILE, 'utf8') : prompt ?? '');
 	const script = Buffer.from(WRITECHECK).toString('base64');
 	let since = 0;
 	let installed = false;
@@ -276,14 +279,14 @@ export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: stri
 	pi.on('before_agent_start', async (event) => {
 		if (started) return;
 		started = true;
-		required = requiredOutputs(event.prompt ?? '', workdir);
+		required = requiredOutputs(task(event.prompt), workdir);
 		// Files already on disk when the run starts are inputs, not writes.
 		try {
 			const r = await relay('exec', {command: 'date +%s', timeout_sec: 15});
 			since = Number((r.output ?? '').trim().split('\n').pop()) || 0;
 		} catch {}
 		if (!required.length) return;
-		const base = (event.prompt ?? '').match(/working in `([^`]+)`/i)?.[1];
+		const base = task(event.prompt).match(/working in `([^`]+)`/i)?.[1];
 		const rel = base && base.replace(/\/+$/, '') !== workdir.replace(/\/+$/, '')
 			? ` Tool commands start in ${workdir}, not in ${base}, so a relative path like output/x lands in the wrong folder: always use these absolute paths.`
 			: '';

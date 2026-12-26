@@ -15,6 +15,7 @@
  */
 import type {Relay} from './checklist.ts';
 import {COLUMNS_CHECK, columnsOn} from './columns.ts';
+import {reviewOn, rulesLeft} from './rules.ts';
 
 export const LEDGER = '/tmp/ple_notes/ledger.json';
 export const ledgerOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.PLE_LEDGER === 'on';
@@ -76,13 +77,20 @@ def loose(tokens):
     # "23_25_16" also matches "23 25 16"; "SI-1" does not match "SI-10"
     return re.compile(r"(?<![a-z0-9])" + r"[\W_]*".join(re.escape(t) for t in tokens) + r"(?![a-z0-9])", re.I)
 
+def parts(name):
+    # "Letter A / Standard B" names two documents; "site/Letter A.pdf" is a path
+    return [x for x in re.split(r"\s+/\s+|\s*;\s*", s(name)) if x] or [""]
+
 def doc_patterns(name):
+    return [p for x in parts(name) for p in one_doc(x)]
+
+def one_doc(name):
     toks = [t for t in re.split(r"[\W_]+", stem(name)) if t]
     if not toks:
         return []
     # the whole name; its words without revision and date; and each code in it:
     # "23 25 16", "SI-04", "EDS-26", "40 CFR 122", "29 CFR 1910.1200"
-    skip = re.compile(r"^(rev|page|p|part|vol|ver|v|sheet|issue|draft|dated?|phase|ph)\d*[a-z]?$", re.I)
+    skip = re.compile(r"^(rev|page|p|part|vol|ver|v|sheet|issue|draft|dated?|phase|ph)(?:\d+[a-z]?)?$", re.I)
     year = re.compile(r"^(19|20)\d\d$")
     out = [toks]
     title = [t for t in toks if not skip.match(t) and not t.isdigit()]
@@ -109,9 +117,10 @@ def doc_patterns(name):
     return [loose(t) for t in out]
 
 def clause_pattern(clause):
-    # the number in "Section 3.2.1 B", "para. 4" or "3-2.7"; words alone are not matched
+    # the number in "Section 3.2.1 B", "para. 4" or "3-2.7"; words alone are not
+    # matched. Citing a part of it (3.4.2 for 3.4) is more exact, so it counts
     m = re.search(r"\d+(?:[.-]\d+)*", s(clause))
-    return re.compile(r"(?<![\w.-])" + re.escape(m.group(0)) + r"(?!\w|[.-]\d)") if m else None
+    return re.compile(r"(?<![\w.-])" + re.escape(m.group(0)) + r"(?!\w)") if m else None
 
 # ---- deliverables, as records (a table row, a paragraph, a JSON object)
 def flat(x):
@@ -225,11 +234,13 @@ def in_source(quote, paths):
             return True
     return False
 def files_of(name):
+    return list(dict.fromkeys(p for x in parts(name) for p in one_file(x)))
+def one_file(name):
     want = stem(name).lower()
     exact = [p for p in sources if stem(p).lower() == want]
     if exact:
         return exact
-    pats = doc_patterns(name)
+    pats = one_doc(name)
     return [p for p in sources if any(x.search(stem(p)) for x in pats)]
 
 bad = {k: [] for k in ("shape", "contra", "not_met", "open", "uncited", "noclause", "noitem", "quote")}
@@ -552,6 +563,7 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 			const gone = [...seen].filter((id) => !ids.includes(id));
 			for (const id of ids) seen.add(id);
 			const problems = [...res.problems];
+			if (reviewOn(env)) problems.push(...(await rulesLeft(relay)));
 			if (columnsOn(env)) problems.unshift(...(await columnProblems(relay, workdir)));
 			if (gone.length) problems.unshift(`Ledger: ${gone.length} rule(s) were removed. Put them back, or mark them not_applicable with the reason: ${gone.slice(0, 8).join(', ')}`);
 			const blocks = problems.length > 0 && rounds < maxRounds;

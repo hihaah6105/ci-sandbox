@@ -76,6 +76,15 @@ ok('16 dates and size names are not numbers', p === '', p);
   const on = await ledgerChecker(relay, wd, {PLE_LEDGER: 'on'})(), off = await ledgerChecker(relay, wd, {PLE_LEDGER: 'on', PLE_LEDGER_COLUMNS: 'off'})();
   ok('18 the stop check carries it, first, and the switch removes it', /^Ledger values/.test(on[0]) && !/Ledger values/.test(off.join()), [on, off]);
 }
+p = await run(OUT, swap(3, {formula: undefined, limit: undefined, chosen: 'Head of the pipe calculated at 60F'}));
+ok('19 a calculated column called chosen is sent back', /1 column\(s\) are marked chosen.*Head ft/.test(p), p);
+{
+  const many = 'Tag,Flow,Size\n' + Array.from({length: 10}, (_, i) => `P-${i},${i * 3.7 + 1},${i % 2 ? 4 : 6}`).join('\n') + '\n';
+  p = await run(many, [{file: 'r.csv', column: 'Flow', chosen: 'suits the system'}, {file: 'r.csv', column: 'Size', chosen: 'standard pipe size'}]);
+  ok('20 many different values are not a choice, a few repeated sizes are', /1 column\(s\).*Flow/.test(p) && !/Size/.test(p), p);
+  p = await run('Tag,Fed from,Drop,Total\nA,source,1,1\nB,A,2,3\nC,B,3,7\n', [{file: 'r.csv', column: 'Drop', chosen: 'test'}, {file: 'r.csv', column: 'Total', formula: '[Drop] + lookup("r.csv", "Tag", [Fed from], "Total", 0)'}]);
+  ok('21 a running total along a chain', /1 of 3 rows.*C: file has 7, your formula gives 6/.test(p) && !/could not/.test(p), p);
+}
 rmSync(BASE, {recursive: true, force: true});
 rmSync(NOTES, {recursive: true, force: true});
 console.log(`\n${passed} passed, ${failed} failed`);

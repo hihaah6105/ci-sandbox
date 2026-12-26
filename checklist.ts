@@ -19,6 +19,7 @@
 import {consistencyProblems} from './consistency.ts';
 import {LEDGER, LEDGER_NOTE, ledgerChecker, ledgerOn, notesSaver, proofProblems, runProof} from './ledger.ts';
 import {COLUMNS_NOTE, columnsOn} from './columns.ts';
+import {readFileSync} from 'node:fs';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {requiredOutputs} from './writecheck.ts';
 
@@ -535,7 +536,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const remindAt = Number(env.PLE_CHECKLIST_REMIND_AT ?? 12);
 	let turns = 0;
 	let reminded = false;
-	let instruction = '';
+	// After a review the prompt is the reviewer's findings, not the task (review.py).
+	let instruction = env.PLE_INSTRUCTION_FILE ? readFileSync(env.PLE_INSTRUCTION_FILE, 'utf8') : '';
 	let sendbacks = 0;
 	const ledgerProblems = ledgerChecker(relay, workdir, env);
 	const saveNotes = notesSaver(relay, [LEDGER, AUDIT, '/tmp/ple_notes/design.py']);

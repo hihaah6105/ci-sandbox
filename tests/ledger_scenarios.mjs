@@ -73,7 +73,7 @@ p = await run({'r.csv': GOOD.replaceAll('3.2.1', '3.2.10')}, [rule(), HOLD, FLOW
 ok('B9 clause 3.2.10 is not clause 3.2.1', /without their clause.*R1/.test(p), p);
 p = await run({'r.csv': GOOD.replace('§ 3.2.1', '').replace('s3.2.1', '').replace('§ 3.2.1', '')}, [rule({clause: '16'}), HOLD, FLOW]);
 ok('B10 the number inside the document name does not count as the clause', /without their clause.*R1/.test(p), p);
-for (const [file, cite, other] of [['NSA-WR_EDS-26_design_standard_rev4.pdf', 'EDS-26 § 3.2.1', 'EDS-27 § 3.2.1'], ['40_CFR_122_Permit_Programs_2024.pdf', '40 CFR 122 § 3.2.1', '40 CFR 123 § 3.2.1'], ['29_CFR_1910.1200_Hazards.pdf', '29 CFR 1910.1200 s 3.2.1', '29 CFR 1910.95 s 3.2.1'], ['Basis_of_Design_Rev2.docx', 'Basis of Design § 3.2.1', 'Design Rev2 § 3.2.1'], ['E-601_One_Line.pdf', 'E601 note 3.2.1', 'E-602 note 3.2.1']]) {
+for (const [file, cite, other] of [['NSA-WR_EDS-26_design_standard_rev4.pdf', 'EDS-26 § 3.2.1', 'EDS-27 § 3.2.1'], ['40_CFR_122_Permit_Programs_2024.pdf', '40 CFR 122 § 3.2.1', '40 CFR 123 § 3.2.1'], ['29_CFR_1910.1200_Hazards.pdf', '29 CFR 1910.1200 s 3.2.1', '29 CFR 1910.95 s 3.2.1'], ['Basis_of_Design_Rev2.docx', 'Basis of Design § 3.2.1', 'Design Rev2 § 3.2.1'], ['PS-101_Rev2.pdf', 'PS-101 § 3.2.1', 'PS-102 § 3.2.1'], ['VE-12_Valves.pdf', 'VE-12 § 3.2.1', 'VE-13 § 3.2.1'], ['E-601_One_Line.pdf', 'E601 note 3.2.1', 'E-602 note 3.2.1']]) {
   const one = [rule({source: file, applies_to: 'all'})], docs = {[file]: DOCS['specs/23_25_16_Cleaning.pdf']};
   p = await run({'r.csv': `a,b\nC1,${cite}\n`}, one, docs);
   const q = await run({'r.csv': `a,b\nC1,${other}\n`}, one, docs);
@@ -83,6 +83,12 @@ p = await run({'r.csv': GOOD.replaceAll('3.2.1', '3-2.7')}, [rule({clause: 'Para
 ok('B12 a hyphenated clause number is matched whole', p === '', p);
 p = await run({'r.csv': GOOD.replaceAll('3.2.1', '3-2.9')}, [rule({clause: 'Para. 3-2.7'}), HOLD, FLOW]);
 ok('B13 3-2.9 is not 3-2.7', /without their clause.*R1/.test(p), p);
+p = await run({'r.csv': GOOD}, [rule({source: 'Discharge_Permit.txt / 23_25_16_Cleaning.pdf'}), HOLD, FLOW]);
+ok('B14 a source that names two documents', p === '', p);
+p = await run({'r.csv': GOOD}, [rule({source: 'SI-04_Site_Instruction.docx / 23_25_99_Other.pdf'}), HOLD, FLOW]);
+ok('B15 and it still needs a citation beside the items', /R1/.test(p), p);
+p = await run({'r.csv': GOOD}, [rule({clause: '3.2'}), HOLD, FLOW]);
+ok('B16 citing 3.2.1 for clause 3.2 counts', p === '', p);
 console.log('== C. Status and wording');
 p = await run({'r.csv': GOOD}, [rule({status: 'open'}), rule({...HOLD, status: 'not_met', reason: 'the tank is too small for it'}), FLOW]);
 ok('C1 open and not met are reported', /1 rule\(s\) are still open/.test(p) && /1 rule\(s\) are not met/.test(p), p);

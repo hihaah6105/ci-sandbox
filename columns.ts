@@ -15,8 +15,8 @@ export const columnsOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.
 export const COLUMNS_NOTE = `
 6. Keep your design script at /tmp/ple_notes/design.py. In the same ledger.json, beside "rules", add "columns": one row for each numeric column of your CSV and XLSX deliverables, saying where its numbers come from. Fields: file and column (the header text), key (the column that names each row), rule (the ledger id it serves, if any), and exactly one of:
    - from: {"file": ..., "column": ..., "key": ...} when the value is copied from a project file. The harness looks up each row by its key and compares. For a PDF or text source, give only the file.
-   - formula: how it is calculated from other columns of the same row, for example "1.732 * [Load A] * [Length ft] * [Ohm per kft] / 1000". [Name] is a column of that file; + - * / ** ( ), comparisons, a if b else c, min, max, abs, sqrt, ceil, floor and round work. lookup("file", "key column", key, "value column") reads a CSV or XLSX in the project. Put every factor and base value in its own column, so that no number is hidden in the formula.
-   - chosen: the reason, for a value you selected, such as a standard size.
+   - formula: how it is calculated from other columns of the same row, for example "1.732 * [Load A] * [Length ft] * [Ohm per kft] / 1000". [Name] is a column of that file; + - * / ** ( ), comparisons, a if b else c, min, max, abs, sqrt, ceil, floor and round work. lookup("file", "key column", key, "value column", default) reads a CSV or XLSX in the project or your deliverables; for a running total along a chain, look up the row above in the same file, with default 0 for the first one. Put every factor and base value in its own column, so that no number is hidden in the formula.
+   - chosen: the reason, only for a value you picked from a short list, such as a standard size. Calculated or copied columns marked chosen are sent back.
    Add limit ({"op": "<=", "value": 3}, or "value": "[Other column]") when a rule limits the column.
    The harness recalculates every row itself when you stop and sends back each row that differs or breaks its limit. Write the formula from the rule's text, not from your numbers, and correct the design when they disagree.`;
 
@@ -105,7 +105,7 @@ def close(have, want, raw):
     m = re.search(r"\.(\d+)", s(raw))
     return abs(have - want) <= max(0.51 * 10 ** -(len(m.group(1)) if m else 0) if abs(want) >= 10 or m else 0, 0.01 * abs(want), 1e-9)
 
-def lookup(file, keycol, key, valcol):
+def lookup(file, keycol, key, valcol, default=None):
     t, _ = find(project + out, file, keycol, valcol)
     if t is None:
         raise ValueError("no table %s with columns %s and %s" % (file, keycol, valcol))
@@ -115,6 +115,8 @@ def lookup(file, keycol, key, valcol):
         if norm(t.cell(r, k)) == norm(key) or (a is not None and a == b):
             x = number(t.cell(r, v))
             return s(t.cell(r, v)) if x is None else x
+    if default is not None:
+        return default
     raise ValueError("%s has no row %s" % (file, s(key)))
 SAFE = {"__builtins__": {}, "min": min, "max": max, "abs": abs, "sqrt": math.sqrt, "ceil": math.ceil, "floor": math.floor, "round": round, "lookup": lookup}
 REF = re.compile(r"\[([^\[\]]+)\]")
@@ -162,8 +164,9 @@ if cols is None:
     print(json.dumps({"problems": [], "stats": {"ledger": "unreadable"}}))
     sys.exit(0)
 
-problems, stats = [], {"columns": len(cols), "rows": 0, "wrong": 0, "over": 0, "unread": 0, "constant": 0, "chosen": sum(bool(s(c.get("chosen"))) for c in cols)}
-named = set()
+problems, stats = [], {"columns": len(cols), "rows": 0, "wrong": 0, "over": 0, "unread": 0, "constant": 0, "dodged": 0, "chosen": sum(bool(s(c.get("chosen"))) for c in cols)}
+named, dodged = set(), []
+SUMS = re.compile(r"\b(calculat|comput|deriv|formula|sum of|total of|multipl|divid|interpolat|from (the )?(table|schedule|list|drawing|load|feeder|cable|input)|per (the )?(schedule|list))", re.I)
 def say(where, rows, total, what):
     problems.append("Ledger values: %s: %d of %d rows %s: %s%s" % (where, len(rows), total, what, "; ".join(rows[:5]), " and %d more" % (len(rows) - 5) if len(rows) > 5 else ""))
 for c in cols:
@@ -188,6 +191,12 @@ for c in cols:
     if formula and t.head[i] in [norm(x) for x in REF.findall(formula)]:
         problems.append("Ledger values: %s: the formula uses the column itself. Calculate it from the other columns" % where)
         continue
+    if s(c.get("chosen")):
+        # Trial 4: all 49 columns were called chosen, some with the reason "calculated"
+        vals = [v for v in (number(t.cell(r, i)) for r in t.rows) if v is not None]
+        if SUMS.search(s(c.get("chosen"))) or (len(vals) >= 8 and len(set(vals)) > 0.5 * len(vals)):
+            dodged.append("%s: %s" % (os.path.basename(t.name), t.title[i]))
+            stats["dodged"] += 1
     st = text = None
     if isinstance(src, dict):
         st, _ = find(project, src.get("file"), src.get("column"), src.get("key"))
@@ -241,6 +250,9 @@ for c in cols:
         say(where + (" (%s)" % s(c.get("rule")) if c.get("rule") else ""), over, total, "break the limit. Change the design")
     if error:
         problems.append("Ledger values: %s: %s" % (where, error))
+
+if dodged:
+    problems.insert(0, "Ledger values: %d column(s) are marked chosen, but their reason or their many different values show that they are calculated or copied: %s%s. Give each a formula or a from, so that the harness can recalculate it" % (len(dodged), "; ".join(dodged[:12]), " and %d more" % (len(dodged) - 12) if len(dodged) > 12 else ""))
 
 # numeric columns nobody explained
 rest = []

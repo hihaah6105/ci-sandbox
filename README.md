@@ -11,7 +11,7 @@ by default, because the official runner sets no `PLE_` variables.
 |---|---|---|
 | 1 | `checklist.ts` | The model writes `/tmp/ple_notes/checklist.json` (one item per thing the instruction asks for, with the instruction's own words). When it tries to stop, open items and false "done" ticks send it back (up to 3 times). |
 | 1.2 | `resume.ts` | A reply lost to a cut-off stream gets up to 6 "carry on" nudges. |
-| 2 | `inventory.ts` + `convert.py` | Before the model starts: a text copy of every project file, page images for scans, and a file inventory (scans, older revisions, big files) in the prompt. |
+| 2 | `inventory.ts` + `convert.py` | Before the model starts: a text copy of every project file, a marker in the text where each picture or drawing is, page images for scans, and a file inventory (scans, pictures, older revisions, big files) in the prompt. File types are decided by content, so unlisted types still open. `see.py see <file> <page> [crop]` saves any page as an image for the model. |
 | 2.1 | `checklist.ts` | Prose evidence is not matched against files (run 50 shrank a good answer to pass it); a warning if a deliverable shrinks by half. |
 | 2.2 | `resume.ts` | No resumes on a per-day quota error. |
 | 2.3 | `checklist.ts` | Header-only CSV/TSV/XLSX, all-empty JSON and write-ups under 300 characters are not "done". |
@@ -52,6 +52,12 @@ node --experimental-strip-types tests/stress_scenarios.mjs
 formulas with no saved value, slides, e-mail, photos, nested zips, broken
 files, documents with and without ID numbers). Needs python-docx, openpyxl,
 pymupdf, ezdxf and pillow, as the task image has.
+
+```
+python3 tests/convert_cases.py          # hard samples of every file type
+python3 tests/picture_reaches_model.py  # does a picture reach each allowed model?
+```
+Both run without a model or network. The second needs `npm ci` and websockets.
 
 ```
 node --experimental-strip-types tests/consistency_scenarios.mjs
