@@ -269,7 +269,7 @@ console.log('\n== F. Self-audit when time is left (run 60)');
   const setup = (env) => {
     rmSync('/tmp/ple_notes/audit.py', {force: true});
     writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'R1', kind: 'read', quote: '', target: FW + '/notes.txt', status: 'done'}]}));
-    const X = mkpi(); registerChecklist(X.pi, relay, FW, {PLE_CONSISTENCY: 'off', ...env});
+    const X = mkpi(); registerChecklist(X.pi, relay, FW, {PLE_CONSISTENCY: 'off', PLE_FINAL: 'off', ...env});
     return X;
   };
   const stop = async (X) => (await fire(X.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';

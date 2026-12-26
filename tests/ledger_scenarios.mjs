@@ -20,7 +20,7 @@ let failed = 0, passed = 0;
 const ok = (name, cond, info = '') => { cond ? passed++ : failed++; console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : `\n     -> ${JSON.stringify(info).slice(0, 700)}`)); };
 const BASE = mkdtempSync(path.join(tmpdir(), 'ple-ledger-'));
 const NOTES = '/tmp/ple_notes';
-const ON = {PLE_LEDGER: 'on', PLE_LEDGER_ROUNDS: '99'};
+const ON = {PLE_LEDGER_COLUMNS: 'off', PLE_LEDGER: 'on', PLE_LEDGER_ROUNDS: '99'};
 const DOCS = {
   'specs/23_25_16_Cleaning.pdf': 'Section 3.2.1 Flushing velocity shall be at least 5 fps in every circuit.',
   'site/SI-04_Site_Instruction.docx': 'Paragraph 2. The hold time shall not exceed 336 hours before rinsing starts.',
@@ -172,6 +172,8 @@ console.log('== F. "Met" needs a check that reads the files');
   ok('F4 a FAIL is reported', q.fails.length === 1 && /C3/.test(q.fails[0]), q);
   q = await proof({'r.csv': CSV}, 'raise SystemExit(1/0)\n');
   ok('F5 a crash is reported', q.crashed && /ZeroDivisionError/.test(q.tail), q);
+  q = await proof({'r.csv': CSV}, 'import sys\nif len(open(sys.argv[1]+"/r.csv").read().split("\\n")) < 5: print("FAIL: file is damaged"); sys.exit()\nfor r in ("R1","R2","R3"): print("PASS "+r+" 1 == 1")\n');
+  ok('F5b typed-in lines are still refused when the script quits early on a damaged copy', q.fixed.join() === 'R1,R2,R3', q);
   q = await proof({'r.csv': CSV}, undefined);
   ok('F6 no script', !q.exists && !q.crashed && q.pass === 0, q);
   {
@@ -210,7 +212,8 @@ console.log('== F. "Met" needs a check that reads the files');
     writeFileSync(AUDIT, real);
     const d = await stop();
     ok('F9 send-backs used up: the self-check is still asked for', /check 1 of 1/.test(a) && /open problem/.test(b) && /audit\.py/.test(b), [a, b]);
-    ok('F10 then typed-in PASS lines are sent back, and real ones end the run', /not checking the files/.test(c) && /R3/.test(c) && d === '', [c, d]);
+    ok('F10 then typed-in PASS lines are sent back, and real ones end the run', /not checking the files/.test(c) && /R3/.test(c) && /final message that the reader receives/.test(d), [c, d]);
+    ok('F11 the last reply is asked for once, then the run ends', (await stop()) === '');
   }
 }
 rmSync(BASE, {recursive: true, force: true});

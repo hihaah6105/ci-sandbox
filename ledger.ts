@@ -14,6 +14,7 @@
  * truly cannot be met does not use up every send-back.
  */
 import type {Relay} from './checklist.ts';
+import {COLUMNS_CHECK, columnsOn} from './columns.ts';
 
 export const LEDGER = '/tmp/ple_notes/ledger.json';
 export const ledgerOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.PLE_LEDGER === 'on';
@@ -468,7 +469,9 @@ if text is not None:
                 continue
             res["copies"] += 1
             now = verdicts(changed, ids)
-            same = {i for i in same if i in now and not now[i][1]}
+            # Trial 3: a script of typed-in numbers quit early on a damaged copy,
+            # and its silence counted as proof. Only the rule's own FAIL counts.
+            same = {i for i in same if not now.get(i, [0, 0])[1]}
         if res["copies"]:
             res["fixed"] = sorted(same)
 print(json.dumps(res))
@@ -517,6 +520,20 @@ export function notesSaver(relay: Relay, files: string[]): () => Promise<void> {
 	};
 }
 
+/** Numbers that do not follow from their stated source or formula, as send-back lines. */
+export async function columnProblems(relay: Relay, workdir: string): Promise<string[]> {
+	try {
+		const b64 = Buffer.from(COLUMNS_CHECK).toString('base64');
+		const r = await relay('exec', {command: `echo ${b64} | base64 -d > /tmp/ple_columns.py && python3 /tmp/ple_columns.py ${JSON.stringify(workdir)} ${LEDGER}`, timeout_sec: 120});
+		const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {problems: string[]; stats: object};
+		console.error(`PLE_COLUMNS ${JSON.stringify({...res.stats, problems: res.problems.length})}`);
+		return res.problems;
+	} catch (err) {
+		console.error(`PLE_COLUMNS failed: ${String(err).slice(0, 200)}`);
+		return [];
+	}
+}
+
 /**
  * A checker for one run. It remembers the rows it has seen, so a row cannot be
  * dropped to pass, and counts its rounds. Off, it does nothing at all.
@@ -535,6 +552,7 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 			const gone = [...seen].filter((id) => !ids.includes(id));
 			for (const id of ids) seen.add(id);
 			const problems = [...res.problems];
+			if (columnsOn(env)) problems.unshift(...(await columnProblems(relay, workdir)));
 			if (gone.length) problems.unshift(`Ledger: ${gone.length} rule(s) were removed. Put them back, or mark them not_applicable with the reason: ${gone.slice(0, 8).join(', ')}`);
 			const blocks = problems.length > 0 && rounds < maxRounds;
 			if (blocks) rounds += 1;

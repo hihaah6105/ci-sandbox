@@ -383,8 +383,16 @@ jobs:
             echo "judge: self-hosted gemma-4-26b"
           fi
           rc=0
-          uv run python eval/run.py "$GITHUB_WORKSPACE/entry" \
-            --tasks "${{ matrix.task }}" \
+          # The kit reruns a task up to 3 times after an evaluator fault, and each
+          # rerun starts with a fresh time and cost limit. With a cost limit set,
+          # allow one run only, so the limit is a limit for the whole job.
+          ATTEMPTS=$(python3 -c 'import sys; print(1 if float(sys.argv[1] or 0) > 0 else 3)' "${{ inputs.max_cost }}")
+          # Trial 3: the judge was unreachable, and four gradings took 1 h 46 min
+          # after a 3-minute agent run. Leave an hour for building and grading;
+          # Ctrl-C (INT) makes the kit save what it has.
+          LIMIT=$(python3 -c 'import sys; m = float(sys.argv[1] or 0); print(int(min(m + 60, 310)) if m > 0 else 310)' "${{ inputs.agent_minutes }}")
+          timeout -s INT -k 180 "${LIMIT}m" uv run python eval/run.py "$GITHUB_WORKSPACE/entry" \
+            --tasks "${{ matrix.task }}" --attempts "$ATTEMPTS" \
             > "$RUNNER_TEMP/run.log" 2>&1 || rc=$?
           echo "eval/run.py exit code: $rc"
           # The kit ends with a commit-readiness check that fails here because

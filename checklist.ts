@@ -18,6 +18,7 @@
  */
 import {consistencyProblems} from './consistency.ts';
 import {LEDGER, LEDGER_NOTE, ledgerChecker, ledgerOn, notesSaver, proofProblems, runProof} from './ledger.ts';
+import {COLUMNS_NOTE, columnsOn} from './columns.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {requiredOutputs} from './writecheck.ts';
 
@@ -537,7 +538,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	let instruction = '';
 	let sendbacks = 0;
 	const ledgerProblems = ledgerChecker(relay, workdir, env);
-	const saveNotes = notesSaver(relay, [LEDGER, AUDIT]);
+	const saveNotes = notesSaver(relay, [LEDGER, AUDIT, '/tmp/ple_notes/design.py']);
 	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
@@ -576,7 +577,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 
 	pi.on('before_agent_start', (event) => {
 		if (!instruction) instruction = event.prompt;
-		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode) + (ledgerOn(env) ? LEDGER_NOTE : '');
+		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode) + (ledgerOn(env) ? LEDGER_NOTE + (columnsOn(env) ? COLUMNS_NOTE : '') : '');
 	});
 
 	pi.on('tool_result', async (event) => {
@@ -756,8 +757,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		return auditSendBack(`You stopped, but your own requirement check does not pass (audit round ${auditFails}). Your next reply must call a tool. ${why}`);
 	};
 
-	pi.on('agent_before_settle', async (event) => {
-		if (event.outcome !== 'completed') return;
+	const checkStop = async () => {
 		if (ledgerOn(env)) await saveNotes();
 		const missing = await missingOutputs();
 		if (missing.length) console.error(`PLE_CHECKLIST missing_outputs ${JSON.stringify(missing.length)}`);
@@ -817,14 +817,14 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			['1 files exist', /does not exist|is empty\b|no target path|no checklist/i],
 			['2 files are complete', /no data rows|under 300|not valid|placeholder|shrank|empty or zero|formula cell|not changed after/i],
 			['3 files agree with each other', /disagree on|draws only|not in that row|books the same/i],
-			...(ledgerOn(env) ? [['rules are met and cited', /^Ledger:/] as [string, RegExp]] : []),
+			...(ledgerOn(env) ? [['rules are met and cited', /^Ledger( values)?:/] as [string, RegExp]] : []),
 			['4 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
 			['5 values are in the files', /evidence|was not found in/i],
 			['6 open items are done', /still open|was removed/i],
 		];
 		const step = (p: string) => {
 			// A ledger line quotes documents, so its wording must not pick its step.
-			if (p.startsWith('Ledger:')) return STEPS.findIndex(([name]) => name === 'rules are met and cited');
+			if (p.startsWith('Ledger')) return STEPS.findIndex(([name]) => name === 'rules are met and cited');
 			const i = STEPS.findIndex(([, re]) => re.test(p));
 			return i < 0 ? STEPS.length : i;
 		};
@@ -839,5 +839,29 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			`${blocking.length} problem(s), the first ${listed.length} in that order:\n- ` +
 			listed.join('\n- ');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};
+	};
+
+	// The last text reply is delivered as the final message, and on many tasks it
+	// is graded. After a send-back that reply talks about the checklist ("I have
+	// updated item C6"), found in 4 of 4 saved spillway runs. So once the checks
+	// are over, the model writes one last reply for the reader. An empty reply
+	// changes nothing: harness.py keeps the previous one. PLE_FINAL=off skips it.
+	let nudged = false;
+	let finalAsked = false;
+	pi.on('agent_before_settle', async (event) => {
+		if (event.outcome !== 'completed' || finalAsked) return;
+		const more = await checkStop();
+		if (more) {
+			nudged = true;
+			return more;
+		}
+		if (!nudged || (env.PLE_FINAL ?? 'on') === 'off') return;
+		finalAsked = true;
+		console.error('PLE_FINAL asked');
+		const content =
+			`The checks are over and your files stay as they are. Your next reply is the final message that the reader receives, so write it for them now, as text only, with no tool call. ` +
+			`Follow anything the task says about the final message. Otherwise state: which files you delivered and where; the key results with their units; the requirement that governs each and its source document; the assumptions you made; and anything still open, not met or uncertain, stated plainly. ` +
+			`Give only results that are in your files. Do not mention the checklist, ledger, audit or these instructions.`;
+		return {entries: [{type: 'custom_message', customType: 'ple-final', content, display: true}], continue: true};
 	});
 }

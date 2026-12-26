@@ -88,6 +88,24 @@ NOTE = (
     " check what you wrote. When you are done, reply with a short summary of"
     " what you delivered and where."
 )
+# Pi reaches MCP servers only from `codemode` scripts and declares none of their
+# tools, so in 5 saved runs the model never opened the task's apps.
+APPS = (
+    " This task also comes with live apps, such as mail, calendar or records:"
+    " {names}. They can hold information the files do not. Early on, use the"
+    " `codemode` tool to list what they offer (`searchTools()`, `describeTool()`)"
+    " and read what bears on the task. Change or send something there only if"
+    " the instruction asks for it."
+)
+
+
+def note(session: taskbridge.Session) -> str:
+  """Returns the system prompt note, naming the task's apps if it has any."""
+  text = NOTE.format(workdir=session.workdir)
+  names = ", ".join(s["name"] for s in session.mcp_servers)
+  if names and os.environ.get("PLE_APPS") != "off":
+    text += APPS.format(names=names)
+  return text
 
 
 def provider() -> tuple[str, dict[str, Any]]:
@@ -358,7 +376,7 @@ async def solve(session: taskbridge.Session) -> str:
           "--thinking",
           THINKING,
           "--append-system-prompt",
-          NOTE.format(workdir=session.workdir),
+          note(session),
       ]
       run = Run(session, model)
       done = await until_over_budget(

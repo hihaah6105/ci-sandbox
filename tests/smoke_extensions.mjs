@@ -27,7 +27,7 @@ const relay = async (route, body) => {
   throw new Error('route ' + route);
 };
 const fire = async (e, ev) => { let out; for (const h of handlers[e] ?? []) { const r = await h(ev); if (r) out = r; } return out; };
-const env = {PLE_CHECKLIST_SENDBACKS: '9'};  // no mode/inventory variables, as in the official runner; more send-backs so every case can be checked
+const env = {PLE_CHECKLIST_SENDBACKS: '9', PLE_FINAL: 'off'};  // no mode/inventory variables, as in the official runner; more send-backs so every case can be checked
 registerInventory(pi, relay, WD, env); registerChecklist(pi, relay, WD, env); registerResume(pi, {PLE_RESUME_WAIT_MS: '0'});
 let failed = 0;
 const ok = (name, cond) => { if (!cond) failed++; console.log((cond ? 'PASS ' : 'FAIL ') + name); };
