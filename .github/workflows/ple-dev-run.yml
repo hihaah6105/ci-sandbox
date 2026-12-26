@@ -110,6 +110,38 @@ on:
         options:
           - 'off'
           - 'on'
+      write_check:
+        description: 'Check each file as the model writes it (pi starter only).'
+        required: true
+        default: 'on'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
+      draft_nudge:
+        description: 'Remind the model to save a first draft early (pi starter only).'
+        required: true
+        default: 'on'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
+      apps_note:
+        description: 'Tell the model which project apps, such as email, it can use (pi starter only).'
+        required: true
+        default: 'on'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
+      grade_stages:
+        description: 'After the run, also grade the files saved at each earlier stage. The agent does not run again, but the judge is called for each copy, which costs a little. Stops after 6 copies.'
+        required: true
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
       max_cost:
         description: 'Stop the agent when its own calls reach this many US dollars (submission.yaml only, Gemini 3.5 Flash-Lite prices). The judge is extra. 0 = no limit.'
         required: true
@@ -240,7 +272,7 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" "${{ inputs.review }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" "${{ inputs.review }}" "${{ inputs.write_check }}" "${{ inputs.draft_nudge }}" "${{ inputs.apps_note }}" <<'PY'
           import io, re, sys
           steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
           inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
@@ -249,6 +281,9 @@ jobs:
             sys.exit("::error::ledger must be on or off, and max_cost 0 to 5")
           # Standard price per million tokens: fresh input, cached input, output
           # (aistudio.google.com/docs/pricing, read 25 Dec 2026).
+          writes, draft, apps = sys.argv[11:14]
+          if not {writes, draft, apps} <= {"on", "off"}:
+            sys.exit("::error::write_check, draft_nudge and apps_note must be on or off")
           price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
           if not price:
             cost = 0
@@ -269,6 +304,7 @@ jobs:
               f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
               f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} "
               f"PLE_CONTEXT_WINDOW={ctxwin} PLE_LEDGER={ledger} PLE_REVIEW={review} "
+              f"PLE_WRITECHECK={writes} PLE_DRAFT={draft} PLE_APPS={apps} PLE_STAGES=on "
               f"PLE_MAX_COST_USD={cost:g} PLE_PRICE={price} "
               f"PLE_REQUIRE_PAID={'on' if cost > 0 else 'off'} {cmd}"
           ) + s[m.end(1):]
@@ -399,6 +435,11 @@ jobs:
             echo "::error::no results.json - the task did not run"
             exit 1
           fi
+          # Keep the score of the run itself apart from the grades of its stages.
+          if [ "${{ inputs.grade_stages }}" = "on" ]; then
+            ls -d runs/*/ > "$RUNNER_TEMP/main_runs.txt"
+            bash "$GITHUB_WORKSPACE/entry/.github/grade_stages.sh" "${{ matrix.task }}"
+          fi
 
       # Numbers only. Task text, agent output and grader output stay out of the log.
       - name: Show the score
@@ -414,7 +455,12 @@ jobs:
           import glob, json, os, re
           task = os.environ["TASK"]
           out = {"task": task, "score": None, "kind": "no result"}
-          for path in sorted(glob.glob("kit/runs/*/results.json")):
+          paths = sorted(glob.glob("kit/runs/*/results.json"))
+          first = os.path.join(os.environ["RUNNER_TEMP"], "main_runs.txt")
+          if os.path.exists(first):
+              keep = {l.strip().rstrip("/") for l in open(first)}
+              paths = [p for p in paths if os.path.dirname(p)[len("kit/"):] in keep]
+          for path in paths:
               try:
                   rows = json.load(open(path)).get("tasks") or []
               except Exception:

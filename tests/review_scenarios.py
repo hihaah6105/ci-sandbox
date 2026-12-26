@@ -47,6 +47,12 @@ os.environ.update(MODEL_NAME="stub", MODEL_API_KEY="none", MODEL_BASE_URL=f"http
 os.environ.pop("ANTHROPIC_BASE_URL", None); os.environ.pop("GOOGLE_GEMINI_BASE_URL", None)
 import harness
 
+harness.stages.ON = True
+import importlib.util
+spec = importlib.util.spec_from_file_location("stage_tool", ROOT / "tools" / "stages.py")
+stage_tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage_tool)
+
 if len(sys.argv) > 1:
   harness.PI = sys.argv[1]
 NOTES = pathlib.Path("/tmp/ple_notes")
@@ -156,6 +162,27 @@ ok("8 every pass counts towards the cost", f"agent cost ${0.00055 * len(SEEN):.2
 saved = {l.split()[1] for l in s.logs if l.startswith("PLE_SAVE")}
 ok("8b the earlier files, the findings and the script are saved in the run log", {"files_before_review.tgz", "review_check.py", "findings.json"} <= saved, saved)
 
+
+def stages_of(s, wd=None):
+  log = BASE / "run.log"
+  log.write_text("\n".join("12:00:01 [agent] " + l for l in s.logs))
+  rows, files = stage_tool.read(log)
+  return rows, files, stage_tool.table(rows)
+
+
+rows, files, tab = stages_of(s)
+ok("8c each stage is recorded in order", [r["ran"] for r in tab] == ["first work", "reviewer", "revision", "checklist", "final message", "keep the better version"], tab)
+ok("8d the stage costs add up to the whole run", abs(sum(r["cost"] for r in tab) - 0.00055 * len(SEEN)) < 1e-4 and sum(r["calls"] for r in tab) == len(SEEN) and sum(r["output"] for r in tab) == 100 * len(SEEN), tab)
+entry = BASE / "entry"
+(entry / "artifacts/demo/files").mkdir(parents=True)
+(entry / "harness.py").write_text("x")
+made = stage_tool.build(rows, files, entry, "demo", BASE / "stages")
+texts = [(p / "artifacts/demo/files" / rows[0]["out"].lstrip("/") / "r.csv").read_text() for p in made]
+ok("8e the files of each stage come back as they were", texts[0] == FIRST and texts[-1] == "Tag,Head ft\nP-1,5.0\nP-2,12.0\n", texts)
+ok("8f each copy has the final message of its stage", (made[0] / "artifacts/demo/final_message.md").read_text() == "First message." and (made[-1] / "artifacts/demo/final_message.md").read_text() == "Revised message.", made)
+ok("8g unchanged files are saved once", sum(1 for n in files if n.endswith(".tgz")) == 2, list(files))
+ok("8h the model never sees the stage records", not any("PLE_STAGE" in t or "ple_stage" in t for _, t in SEEN))
+
 s, table, _ = play("Tag,Head ft\nP-1,50.0\nP-2,30.0\n")
 ok("9 a revision that breaks more rules is undone, with its message", table == FIRST and s.final_message == "First message.", (table, s.final_message, s.logs[-3:]))
 
@@ -174,6 +201,17 @@ harness.review.ON = False
 os.environ["PLE_REVIEW"] = "off"
 s, table, seen = play("never")
 ok("14 switched off: one pass, no reviewer, no rule list", table == FIRST and not seen["reviewer"] and not (NOTES / "rule_lines.tsv").exists() and s.final_message == "First message.", s.logs[-3:])
+os.environ.update(PLE_AUDIT="on", PLE_CHECKLIST_SENDBACKS="1", PLE_LEDGER="off")
+s, table, seen = play("never")
+rows, files, tab = stages_of(s)
+ok("15 checklist, self-audit and final message are separate stages", [r["ran"] for r in tab][:3] == ["first work", "checklist", "self-audit"] and tab[-1]["ran"] == "final message", tab)
+harness.stages.ON = False
+s, table, seen = play("never")
+ok("16 stage saving switched off leaves no trace", not any("PLE_STAGE" in l or "stage_" in l for l in s.logs) and table == FIRST, s.logs[-3:])
+os.environ.update(PLE_CHECKLIST="off", PLE_INVENTORY="off", PLE_WRITECHECK="off", PLE_DRAFT="off", PLE_APPS="off")
+s, table, seen = play("never")
+first_call = json.loads(seen["solver"][0])
+ok("17 base setup: the model gets the task and nothing about our checks", table == FIRST and len(seen["solver"]) == 3 and not any(w in seen["solver"][0] for w in ("checklist", "ple_notes", "inventory", "ledger")), seen["solver"][0][:1500])
 shutil.rmtree(BASE, ignore_errors=True)
 shutil.rmtree(NOTES, ignore_errors=True)
 print(f"\n{'ALL PASSED' if not failed else str(failed) + ' FAILED'}")

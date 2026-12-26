@@ -606,7 +606,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		console.error(`PLE_CHECKLIST reminder ${JSON.stringify({turns})}`);
 		return {
 			entries: [{
-				type: 'custom_message', customType: 'ple-checklist', display: true,
+				type: 'custom_message', customType: 'ple-reminder', display: true,
 				content: `Reminder: there is still no valid checklist at ${CHECKLIST}. Write it now as {"items": [...]} (see the working method), then continue the task.`,
 			}],
 		};
@@ -704,7 +704,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const left = (): number =>
 		auditMinutes > 0 ? 1 - (Date.now() - started) / (auditMinutes * 60_000) : 1 - turns / auditMaxSteps;
 	const auditSendBack = (content: string) => ({
-		entries: [{type: 'custom_message' as const, customType: 'ple-checklist', content, display: true}],
+		entries: [{type: 'custom_message' as const, customType: 'ple-audit', content, display: true}],
 		continue: true,
 	});
 	const audit = async (openProblems = 0) => {

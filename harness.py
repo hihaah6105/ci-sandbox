@@ -44,6 +44,7 @@ from typing import Any
 
 import pacer
 import review
+import stages
 import taskbridge
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -222,6 +223,14 @@ def configure(
   return name, model
 
 
+# Messages with which the harness sends the model back, and the stage each starts.
+SEND_BACKS = {
+    "ple-checklist": "checklist",
+    "ple-audit": "self-audit",
+    "ple-final": "final message",
+}
+
+
 class Run:
   """Tracks JSON stream events from a single Pi subprocess run."""
 
@@ -230,6 +239,8 @@ class Run:
     self.cost, self.over_budget = 0.0, asyncio.Event()
     # A review pass gets a share of the budget, and its replies are not the answer.
     self.limit, self.answers = MAX_COST, True
+    self.tokens = {"input": 0, "cached": 0, "output": 0}
+    self.stages = stages.Stages(session, self)
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -258,6 +269,9 @@ class Run:
           + u.get("cacheRead", 0) * PRICE[1]
           + u.get("output", 0) * PRICE[2]
       ) / 1e6
+      self.tokens["input"] += u.get("input", 0) + u.get("cacheRead", 0) + u.get("cacheWrite", 0)
+      self.tokens["cached"] += u.get("cacheRead", 0)
+      self.tokens["output"] += u.get("output", 0)
       if 0 < self.limit <= self.cost:
         self.over_budget.set()
       await self.session.usage(
@@ -268,6 +282,10 @@ class Run:
           output_tokens=u.get("output", 0),
           cache_read_tokens=u.get("cacheRead", 0),
       )
+    elif kind == "entry_appended":
+      sent = SEND_BACKS.get((event.get("entry") or {}).get("customType"))
+      if sent:
+        await self.stages.save(sent)
     elif kind == "tool_execution_start":
       await self.session.log(
           f"pi: {event.get('toolName')} {json.dumps(event.get('args'))[:300]}"
@@ -342,6 +360,7 @@ async def review_and_revise(
   check = review.Review(session)
   if not await check.hide():
     return await session.log("review: skipped, no deliverables")
+  await run.stages.save("reviewer")
   start, run.answers = run.cost, False
   if MAX_COST > 0:
     run.limit = run.cost + review.REVIEW_SHARE * (MAX_COST - run.cost)
@@ -360,6 +379,7 @@ async def review_and_revise(
   await session.log(f"review: cost ${run.cost - start:.2f}")
   if not prompt:
     return await session.log("review: nothing to revise")
+  await run.stages.save("revision")
   task_file = scratch / "instruction.md"
   task_file.write_text(session.instruction, encoding="utf-8")
   await launch(
@@ -372,6 +392,7 @@ async def review_and_revise(
       },
       None,
   )
+  await run.stages.save("keep the better version")
   await check.keep_better()
 
 
@@ -489,6 +510,7 @@ async def solve(session: taskbridge.Session) -> str:
           await review_and_revise(session, run, launch, pathlib.Path(scratch))
         except (taskbridge.TaskError, ValueError, KeyError, OSError) as exc:
           await session.log(f"review: failed, {str(exc)[:300]}")
+  await run.stages.save("end")
   if MAX_COST > 0:
     await session.log(f"dev: agent cost ${run.cost:.2f} of ${MAX_COST:.2f}")
   if not run.replies:

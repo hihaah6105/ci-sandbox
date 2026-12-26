@@ -77,3 +77,10 @@ credited items whose quoted evidence is not in the memo.
 
 `.github/workflows/ple-dev-run.yml` (manual) runs chosen tasks with a chosen
 config. Scores from it are local dev scores, not official results.
+
+## Measuring what each part does (dev runs only)
+
+`PLE_STAGES=on` copies the output folder into the run log each time the harness
+sends the model back, with the cost so far. `tools/stages.py table LOG` shows
+what each stage cost, and `tools/stages.py build` prepares one entry per stage
+for `eval/run.py --artifacts`. The dev workflow turns it on; it is off by default.
