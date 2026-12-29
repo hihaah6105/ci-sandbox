@@ -15,7 +15,9 @@
  */
 import type {Relay} from './checklist.ts';
 import {COLUMNS_CHECK, columnsOn} from './columns.ts';
+import {fillerRows, type LedgerRow, lostRows} from './rows.ts';
 import {reviewOn, rulesLeft} from './rules.ts';
+import {load, save} from './state.ts';
 
 export const LEDGER = '/tmp/ple_notes/ledger.json';
 export const ledgerOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.PLE_LEDGER === 'on';
@@ -27,7 +29,7 @@ Rule ledger:
 2. Fields: id ("R1", ...); source (document file name); clause (section or paragraph number, or "" if it has none); quote (the rule's exact words); applies_to ("all", or a list of item names as they appear in your deliverables); check (how you prove it); status (open, met, not_met or not_applicable); reason (needed for not_met and not_applicable). For a numeric rule also give limit ({"op": "<=", "value": 50}; op is one of <=, <, >=, >, ==) and actual (your worst-case value, in the same unit).
 3. Design from the ledger. Mark a rule met only after a script has recomputed it from the final deliverables: write that script at /tmp/ple_notes/audit.py while you design, not at the end. It takes the output folder as its first argument (sys.argv[1]), opens the deliverables there (inside the zip too), recomputes each value from the project's input data, and prints one line per rule and item: PASS or FAIL, the rule id, the item, the recomputed value and the limit, such as "PASS R3 item-7 41.2 <= 50". A FAIL means the design changes. Never print a result the script did not compute. If two documents conflict, the row for the one that does not govern is not_applicable, and its reason names the one that does.
 4. Cite every met rule in a deliverable: the same table row or paragraph names the document and the clause, and names the item when the rule is for particular items. A correct value without its source counts as unfinished.
-5. Never delete a ledger row. When you stop, the ledger is compared with the documents and your deliverables, and you are sent back for rules that are open, not met or not cited.`;
+5. Never delete a ledger row, and never fill rows in bulk: the check, limit and actual must belong to the rule the row quotes. Deleted rows are put back, and rows with copied values do not count. When you stop, the ledger is compared with the documents and your deliverables, and you are sent back for rules that are open, not met or not cited.`;
 
 export const LEDGER_CHECK = String.raw`
 import csv, io, json, os, re, sys, zipfile
@@ -553,9 +555,45 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 	const seen = new Set<string>();
 	const maxRounds = Number(env.PLE_LEDGER_ROUNDS ?? 2);
 	let rounds = 0;
+	let kept = load<LedgerRow[]>(env, 'ledger_rows.json') ?? [];
+
+	/** Puts deleted rows back and finds rows filled with copied values. */
+	const guard = async (): Promise<{problems: string[]; filler: number[]; restored: number}> => {
+		const problems: string[] = [];
+		let data: any;
+		try {
+			data = JSON.parse(Buffer.from((await relay('read_file', {path: LEDGER})).content_b64 ?? '', 'base64').toString('utf8'));
+		} catch {
+			return {problems, filler: [], restored: 0}; // LEDGER_CHECK reports it
+		}
+		let rules: LedgerRow[] = Array.isArray(data) ? data : data?.rules;
+		if (!Array.isArray(rules) || !rules.every((r) => r && typeof r === 'object')) return {problems, filler: [], restored: 0};
+		const lost = lostRows(kept, rules);
+		let restored = 0;
+		if (lost.length) {
+			const all = [...rules, ...lost];
+			try {
+				const next = Array.isArray(data) ? all : {...data, rules: all};
+				await relay('write_file', {path: LEDGER, content_b64: Buffer.from(JSON.stringify(next, null, 1)).toString('base64')});
+				rules = all;
+				restored = lost.length;
+				problems.push(`Ledger: ${lost.length} row(s) you had deleted were put back (${lost.slice(0, 8).map((r) => r.id).join(', ')}). Add or change rows in the file as it is now; do not write a new ledger with only some of the rules`);
+			} catch {
+				// The ids check below still reports them.
+			}
+		}
+		const filler = [...fillerRows(rules)];
+		if (filler.length) problems.push(`Ledger: ${filler.length} row(s) carry the same copied values for different rules, so they prove nothing and do not count: ${filler.slice(0, 8).map((i) => rules[i].id).join(', ')}. For each rule that applies, give its own check, limit and actual from the deliverables. Set the others aside with a reason that fits them, at most 25 for one reason`);
+		const skip = new Set(filler);
+		kept = rules.filter((_, i) => !skip.has(i));
+		save(env, 'ledger_rows.json', kept);
+		return {problems, filler, restored};
+	};
+
 	return async () => {
 		if (!ledgerOn(env)) return [];
 		try {
+			const own = await guard();
 			const b64 = Buffer.from(LEDGER_CHECK).toString('base64');
 			const r = await relay('exec', {command: `echo ${b64} | base64 -d > /tmp/ple_ledger.py && python3 /tmp/ple_ledger.py ${JSON.stringify(workdir)} ${LEDGER}`, timeout_sec: 120});
 			const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {problems: string[]; stats: {ids?: string[]}};
@@ -563,12 +601,13 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 			const gone = [...seen].filter((id) => !ids.includes(id));
 			for (const id of ids) seen.add(id);
 			const problems = [...res.problems];
-			if (reviewOn(env)) problems.push(...(await rulesLeft(relay)));
+			if (reviewOn(env)) problems.push(...(await rulesLeft(relay, own.filler)));
 			if (columnsOn(env)) problems.unshift(...(await columnProblems(relay, workdir)));
 			if (gone.length) problems.unshift(`Ledger: ${gone.length} rule(s) were removed. Put them back, or mark them not_applicable with the reason: ${gone.slice(0, 8).join(', ')}`);
+			problems.unshift(...own.problems);
 			const blocks = problems.length > 0 && rounds < maxRounds;
 			if (blocks) rounds += 1;
-			console.error(`PLE_LEDGER ${JSON.stringify({...stats, removed: gone.length, problems: problems.length, round: rounds, blocks})}`);
+			console.error(`PLE_LEDGER ${JSON.stringify({...stats, removed: gone.length, restored: own.restored, filler: own.filler.length, problems: problems.length, round: rounds, blocks})}`);
 			return blocks ? problems : [];
 		} catch (err) {
 			console.error(`PLE_LEDGER failed: ${String(err).slice(0, 200)}`);

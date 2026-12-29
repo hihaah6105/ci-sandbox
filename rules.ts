@@ -11,6 +11,7 @@
  */
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import type {Relay} from './checklist.ts';
+import {load, save} from './state.ts';
 
 export const RULE_LINES = '/tmp/ple_notes/rule_lines.tsv';
 export const reviewOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.PLE_REVIEW === 'on';
@@ -65,7 +66,8 @@ try:
 except Exception:
     data = {}
 rules = data.get("rules") if isinstance(data, dict) else data
-quotes = [grams(str(r.get("quote") or "")) for r in rules or [] if isinstance(r, dict)]
+skip = set(SKIP)  # rows with copied values, found by rows.ts
+quotes = [grams(str(r.get("quote") or "")) for i, r in enumerate(rules or []) if isinstance(r, dict) and i not in skip]
 gone, bad = set(), 0
 for d in (data.get("dismissed") or []) if isinstance(data, dict) else []:
     if isinstance(d, dict) and len(str(d.get("reason") or "").strip()) >= 15:
@@ -92,9 +94,9 @@ const run = (relay: Relay, code: string, name: string) =>
 		.then((r) => JSON.parse((r.output ?? '').trim().split('\n').pop() ?? ''));
 
 /** Rule sentences with a number or a ban that the ledger neither quotes nor dismisses. */
-export async function rulesLeft(relay: Relay): Promise<string[]> {
+export async function rulesLeft(relay: Relay, filler: number[] = []): Promise<string[]> {
 	try {
-		const r = await run(relay, RULES_LEFT, 'ple_rules_left.py');
+		const r = await run(relay, `SKIP = ${JSON.stringify(filler)}\n${RULES_LEFT}`, 'ple_rules_left.py');
 		console.error(`PLE_RULES left ${JSON.stringify({hard: r.hard, left: r.left, bad: r.bad})}`);
 		const out: string[] = [];
 		if (r.left) out.push(`Ledger: ${r.left} of the ${r.hard} rule sentences found in the documents have no ledger row. Add a row that quotes each one that applies, or list it under "dismissed" with the reason: ${r.show.join(' // ')}${r.left > r.show.length ? ` // and ${r.left - r.show.length} more in ${RULE_LINES}` : ''}`);
@@ -114,7 +116,12 @@ export function registerRules(pi: ExtensionAPI, relay: Relay, env: NodeJS.Proces
 		if (section === undefined) {
 			section = '';
 			try {
-				const r = await run(relay, FIND_RULES, 'ple_find_rules.py');
+				// Once per task: a later pass would also list the model's own output.
+				let r = load<any>(env, 'rules_found.json');
+				if (!r) {
+					r = await run(relay, FIND_RULES, 'ple_find_rules.py');
+					save(env, 'rules_found.json', r);
+				}
 				console.error(`PLE_RULES found ${JSON.stringify({lines: r.lines, hard: r.hard, docs: r.docs.length})}`);
 				if (r.lines) {
 					section = `

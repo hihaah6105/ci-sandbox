@@ -14,6 +14,7 @@ let execs = 0;
 const relay = async (route, body) => {
   if (route === 'exec') { execs++; try { return {output: execSync(body.command, {shell: '/bin/bash', encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe']})}; } catch (e) { return {output: (e.stdout ?? '') + (e.stderr ?? '')}; } }
   if (route === 'read_file') return {content_b64: readFileSync(body.path).toString('base64')};
+  if (route === 'write_file') { mkdirSync(path.dirname(body.path), {recursive: true}); writeFileSync(body.path, Buffer.from(body.content_b64, 'base64')); return {}; }
   throw new Error('route ' + route);
 };
 let failed = 0, passed = 0;
@@ -134,7 +135,7 @@ console.log('== E. Rounds, removed rows, stop check');
   writeFileSync(LEDGER, JSON.stringify({rules: [HOLD, FLOW]}));
   const b = await check();
   const c = await check();
-  ok('E1 a removed row is reported', a.length > 0 && /removed.*R1/.test(b.join()), b);
+  ok('E1 a removed row is put back and reported', a.length > 0 && /put back.*R1/.test(b.join()) && JSON.parse(readFileSync(LEDGER, 'utf8')).rules.length === 3, b);
   ok('E2 after two rounds it only logs', c.length === 0, c);
 }
 {
@@ -221,6 +222,60 @@ console.log('== F. "Met" needs a check that reads the files');
     ok('F10 then typed-in PASS lines are sent back, and real ones end the run', /not checking the files/.test(c) && /R3/.test(c) && /final message that the reader receives/.test(d), [c, d]);
     ok('F11 the last reply is asked for once, then the run ends', (await stop()) === '');
   }
+}
+console.log('== T5. Copied rows, a shrunk ledger, and a second pass (trial 5)');
+{
+  const {fillerRows, lostRows} = await import(R + 'rows.ts');
+  const {rulesLeft} = await import(R + 'rules.ts');
+  const many = (n, o) => Array.from({length: n}, (_, i) => rule({id: `F${i}`, quote: `Item kind ${String.fromCharCode(97 + i % 26)}${i} shall be at least ${i + 40} mm wide`, clause: String(i), ...o(i)}));
+  const fake = many(344, () => ({limit: {op: '<=', value: 1}, actual: 1, check: 'verified'}));
+  ok('T1 344 rows with one copied limit are all found', fillerRows(fake).size === 344);
+  ok('T2 rows with their own limits are not', fillerRows(many(60, (i) => ({limit: {op: '>=', value: i + 40}, actual: i + 41}))).size === 0);
+  ok('T3 many rules that share a real limit are not', fillerRows(many(30, (i) => ({quote: `The spacing of part ${i} shall not exceed 1,200 mm`, limit: {op: '<=', value: 1200}, actual: 1100}))).size === 0);
+  ok('T4 copied text checks are found, a few alike are not', fillerRows(many(12, () => ({limit: undefined, actual: 'ok', check: 'checked'}))).size === 12 && fillerRows(many(9, () => ({limit: undefined, actual: 'ok', check: 'checked'}))).size === 0);
+  ok('T5 one reason for 26 rows is refused, for 25 it is not', fillerRows(many(26, () => ({status: 'not_applicable', reason: 'not in scope'}))).size === 26 && fillerRows(many(25, () => ({status: 'not_applicable', reason: 'not in scope'}))).size === 0);
+  const back = lostRows([rule(), HOLD, FLOW], [rule({id: 'R1', quote: 'A new rule that was missing before'})]);
+  ok('T6 a new ledger that reuses an id still loses nothing', back.length === 3 && new Set(back.map((r) => r.id)).size === 3 && !back.some((r) => r.id === 'R1'), back);
+  ok('T7 a corrected quote is not a deleted row', lostRows([rule(), HOLD, FLOW], [rule({quote: 'Flushing velocity shall be at least 5 fps'}), HOLD]).map((r) => r.id).join() === 'R3');
+
+  const docs = {'big.txt': Array.from({length: 20}, (_, i) => `Item kind ${String.fromCharCode(97 + i)}${i} shall be at least ${i + 40} mm wide.`).join('\n')};
+  const wd = task({'r.csv': GOOD}, many(20, () => ({source: 'big.txt', limit: {op: '<=', value: 1}, actual: 1})), docs);
+  writeFileSync(NOTES + '/rule_lines.tsv', docs['big.txt'].split('\n').map((l, i) => `L${i + 1}\thard\tbig.txt\t${l}`).join('\n') + '\n');
+  const got = (await ledgerChecker(relay, wd, {...ON, PLE_REVIEW: 'on'})()).join('\n');
+  ok('T8 copied rows no longer cover the rule sentences', /20 row\(s\) carry the same copied values/.test(got) && /20 of the 20 rule sentences/.test(got) && (await rulesLeft(relay)).length === 0, got);
+
+  const state = mkdtempSync(path.join(tmpdir(), 'ple-state-'));
+  const env = {...ON, PLE_STATE_DIR: state};
+  const wd2 = task({'r.csv': GOOD}, [rule(), HOLD, FLOW]);
+  await ledgerChecker(relay, wd2, env)();
+  writeFileSync(LEDGER, JSON.stringify({rules: [FLOW]}));
+  const later = (await ledgerChecker(relay, wd2, env)()).join('\n');
+  ok('T9 a second pass still knows the rows of the first', /2 row\(s\) you had deleted were put back/.test(later), later);
+
+  const make = () => { const h = {}; registerChecklist({on: (e, f) => (h[e] ??= []).push(f)}, relay, wd2, {PLE_AUDIT: 'off', PLE_STATE_DIR: state}); return h; };
+  const quote = 'Read Discharge_Permit.txt and write output/r.csv';
+  writeFileSync(NOTES + '/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'read', quote, target: 'Discharge_Permit.txt', status: 'done', evidence: 'read'}]}));
+  const first = make();
+  for (const f of first.before_agent_start) await f({prompt: quote, systemPromptOptions: {}});
+  for (const f of first.tool_result) await f({toolName: 'read', input: {path: 'site/Discharge_Permit.txt'}});
+  const second = make();
+  for (const f of second.before_agent_start) await f({prompt: quote, systemPromptOptions: {}});
+  let r;
+  for (const f of second.agent_before_settle) r = (await f({outcome: 'completed'})) ?? r;
+  ok('T10 a second pass remembers which documents were opened', !/never opened/.test(JSON.stringify(r ?? '')), r);
+
+  const {registerInventory} = await import(R + 'inventory.ts');
+  const wd3 = `${BASE}/inv`;
+  mkdirSync(wd3 + '/output', {recursive: true});
+  writeFileSync(wd3 + '/spec.txt', 'The pipe shall be at least 40 mm wide.');
+  const st3 = mkdtempSync(path.join(tmpdir(), 'ple-state-'));
+  const list = async () => { const h = []; registerInventory({on: (_, f) => h.push(f)}, relay, wd3, {PLE_STATE_DIR: st3}); const ev = {prompt: '', systemPromptOptions: {}}; await h[0](ev); return ev.systemPromptOptions.appendSystemPrompt; };
+  const one = await list();
+  writeFileSync(wd3 + '/output/my_design.txt', 'My design shall be at least 40 mm.');
+  const two = await list();
+  ok('T11 a second pass does not list the model\'s own output', one.includes('spec.txt') && one === two && !two.includes('my_design'), two);
+  rmSync(state, {recursive: true, force: true});
+  rmSync(st3, {recursive: true, force: true});
 }
 rmSync(BASE, {recursive: true, force: true});
 rmSync(NOTES, {recursive: true, force: true});

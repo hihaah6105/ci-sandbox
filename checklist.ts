@@ -20,6 +20,7 @@ import {consistencyProblems} from './consistency.ts';
 import {LEDGER, LEDGER_NOTE, ledgerChecker, ledgerOn, notesSaver, proofProblems, runProof} from './ledger.ts';
 import {COLUMNS_NOTE, columnsOn} from './columns.ts';
 import {readFileSync} from 'node:fs';
+import {addLine, loadLines} from './state.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {requiredOutputs} from './writecheck.ts';
 
@@ -544,7 +545,11 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
 	let since = 0;
-	const log: string[] = [];
+	const log: string[] = loadLines(env as any, 'opened.jsonl');
+	const opened = (what: string) => {
+		log.push(what);
+		addLine(env as any, 'opened.jsonl', what);
+	};
 	let brief: string | undefined;
 	// The brief files the instruction names (task.md and similar), read once.
 	const readBrief = async (): Promise<string> => {
@@ -584,8 +589,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 
 	pi.on('tool_result', async (event) => {
 		const input = event.input ?? {};
-		if (event.toolName === 'read' && typeof input.path === 'string') log.push(input.path);
-		if (event.toolName === 'bash' && typeof input.command === 'string') log.push(input.command);
+		if (event.toolName === 'read' && typeof input.path === 'string') opened(input.path);
+		if (event.toolName === 'bash' && typeof input.command === 'string') opened(input.command);
 		// The first valid checklist is frozen: later versions may add items, not drop them.
 		const touched = typeof input.path === 'string' ? input.path : typeof input.command === 'string' ? input.command : '';
 		if (!frozen && touched.includes('checklist.json')) {

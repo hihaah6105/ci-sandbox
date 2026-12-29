@@ -432,6 +432,7 @@ async def solve(session: taskbridge.Session) -> str:
           PI_TELEMETRY="0",
           NODE_NO_WARNINGS="1",
           TASK_WORKDIR=session.workdir,
+          PLE_STATE_DIR=str(pathlib.Path(scratch) / "state"),
       )
       # Dev-only change to the starter: route Gemini calls through pacer.py,
       # which waits out free-tier per-minute 429s that Pi treats as fatal.

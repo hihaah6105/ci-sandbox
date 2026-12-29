@@ -16,6 +16,7 @@ import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Relay} from './checklist.ts';
+import {load, save} from './state.ts';
 
 export interface Row {
 	path: string;
@@ -109,17 +110,21 @@ export function registerInventory(pi: ExtensionAPI, relay: Relay, workdir: strin
 		if (section === undefined) {
 			section = '';
 			try {
+				// Once per task: a later pass would also list the model's own output.
+				let rows = load<Row[] | {inventory: string}>(env, 'inventory.json');
 				const cmd =
 					`echo ${script} | base64 -d > /tmp/ple_convert.py && ` +
 					`python3 -W ignore /tmp/ple_convert.py ${JSON.stringify(workdir)} ${OUT_DIR}`;
-				const r = await relay('exec', {command: cmd, timeout_sec: 300});
-				const last = (r.output ?? '').trim().split('\n').pop() ?? '';
-				let rows = JSON.parse(last) as Row[] | {inventory: string};
+				if (!rows) {
+					const r = await relay('exec', {command: cmd, timeout_sec: 300});
+					rows = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as Row[] | {inventory: string};
+				}
 				if (!Array.isArray(rows)) {
 					// Too long for one command's output, which the evaluator cuts at 100 KB.
 					const file = await relay('read_file', {path: rows.inventory});
 					rows = JSON.parse(Buffer.from(file.content_b64 ?? '', 'base64').toString()) as Row[];
 				}
+				save(env, 'inventory.json', rows);
 				const sees = ctx?.model?.input?.includes('image') ?? true;
 				section = inventoryText(rows, workdir, sees);
 				const kinds: Record<string, number> = {};
