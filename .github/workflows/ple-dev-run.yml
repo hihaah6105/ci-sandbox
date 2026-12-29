@@ -46,12 +46,15 @@ on:
           NIM_API_KEY secret). submission.modal-gemma.yaml (Gemma 4 26B, an allowed
           model) runs on your own server: Lightning (lightning_gemma/start.sh) or Modal
           (needs MODAL_GEMMA_URL and MODAL_GEMMA_KEY). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
+          submission.stage2.yaml is the entry exactly as we would submit it (PAID, Gemini 3.8 Flash): its
+          artifacts can be submitted, and only max_cost and agent_minutes can be changed.
         required: true
         default: submission.yaml
         type: choice
         options:
           - submission.yaml
           - submission.flash38.yaml
+          - submission.stage2.yaml
           - submission.gemini31lite.yaml
           - submission.gemma4-aistudio.yaml
           - submission.nim.yaml
@@ -227,6 +230,9 @@ jobs:
           if [ -z "$SRC" ]; then
             echo "::error::taskbridge.py not found in the kit checkout"; exit 1
           fi
+          if [ "${{ inputs.config }}" = "submission.stage2.yaml" ] && ! cmp -s "$SRC" entry/taskbridge.py; then
+            echo "::error::the kit's taskbridge.py is newer than ours; commit it first, or the artifacts will not match the entry"; exit 1
+          fi
           cp "$SRC" entry/taskbridge.py
           echo "copied $SRC -> entry/taskbridge.py"
 
@@ -273,7 +279,7 @@ jobs:
           # serve.env. The same trap as the 401 in run 10. The settings that
           # belong to our harness travel in the serve command itself, which is
           # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" "${{ inputs.review }}" "${{ inputs.write_check }}" "${{ inputs.draft_nudge }}" "${{ inputs.apps_note }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" "${{ inputs.review }}" "${{ inputs.write_check }}" "${{ inputs.draft_nudge }}" "${{ inputs.apps_note }}" "${{ inputs.grade_stages }}" <<'PY'
           import datetime, io, re, sys
           steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
           inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
@@ -286,13 +292,23 @@ jobs:
           if not {writes, draft, apps} <= {"on", "off"}:
             sys.exit("::error::write_check, draft_nudge and apps_note must be on or off")
           price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
-          if config == "submission.flash38.yaml":  # doubles on 1 Jan 2027
+          if config in ("submission.flash38.yaml", "submission.stage2.yaml"):  # doubles on 1 Jan 2027
             late = datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 31, tzinfo=datetime.timezone.utc)
             price = "1.50,0.15,7.50" if late else "0.75,0.075,3.75"  # a day early, to be safe
             if cost == 0:
               sys.exit("::error::Gemini 3.8 Flash needs a max_cost above 0")
           if not price:
             cost = 0
+          if config == "submission.stage2.yaml":
+            # The entry runs as submitted, so nothing may be written into it.
+            # tools/gateway.py keeps the cost and time limits instead.
+            asked = [mode, checklist, inventory, ledger, review, writes, draft, apps, sys.argv[14], str(float(rpm or 0))]
+            if asked != ["transcript", "verify", "on", "off", "off", "on", "on", "on", "off", "0.0"]:
+              sys.exit("::error::submission.stage2.yaml runs with its own defaults; leave the other settings as they are")
+            if not 1 <= float(minutes) <= 170:
+              sys.exit("::error::agent_minutes must be 1 to 170 with submission.stage2.yaml")
+            io.open("../gateway.price", "w").write(price)
+            sys.exit(0)
           # NVIDIA NIM rejects an output limit above about 8K tokens.
           # GLM-5.3 Flash spent all 8192 output tokens on thinking (run 46);
           # it gets the 16384 default. Other NIM models keep the 8K cap.
@@ -432,6 +448,9 @@ jobs:
             export JUDGE_MODEL=gemma-4-26b
             echo "judge: self-hosted gemma-4-26b"
           fi
+          if [ "${{ inputs.config }}" = "submission.stage2.yaml" ]; then
+            source "$GITHUB_WORKSPACE/entry/.github/start_gateway.sh" "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
+          fi
           bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "${{ inputs.max_cost }}"
           # The kit ends with a commit-readiness check that fails here because
           # this dev repo gitignores artifacts/ and we only ran one task. That
@@ -454,6 +473,7 @@ jobs:
           TASK: ${{ matrix.task }}
         run: |
           mkdir -p "$RUNNER_TEMP/score"
+          grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/gateway.log" 2>/dev/null | tail -1 || true
           if grep -rqs "PLE_RESUME free_tier_stop" "$RUNNER_TEMP/run.log" kit/runs; then
             echo "::warning::stopped early: the Gemini key is on the free tier"
           fi
@@ -494,7 +514,8 @@ jobs:
           [ "${#RESULTS_PASSWORD}" -ge 20 ] || { echo "no password, so nothing is kept"; exit 1; }
           mkdir -p "$RUNNER_TEMP/locked"
           cp "$RUNNER_TEMP/run.log" run.log 2>/dev/null || true
-          zip -qr "$RUNNER_TEMP/ple-$TASK.zip" entry/artifacts kit/runs run.log >/dev/null 2>&1 || echo "zip exit code $?"
+          cp "$RUNNER_TEMP/gateway.log" gateway.log 2>/dev/null || touch gateway.log
+          zip -qr "$RUNNER_TEMP/ple-$TASK.zip" entry/artifacts kit/runs run.log gateway.log >/dev/null 2>&1 || echo "zip exit code $?"
           cd "$RUNNER_TEMP"
           7z a -mhe=on -mx=1 -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" "ple-$TASK.zip" >/dev/null
           7z t -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" >/dev/null
