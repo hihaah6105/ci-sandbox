@@ -480,6 +480,13 @@ async def solve(session: taskbridge.Session) -> str:
 
       async def launch(prompt, extra_args, extra_env, seconds):
         run.over_budget.clear()
+        # The draft reminder and the self-audit share out the time. A submission
+        # sets no PLE_ variables, so they would count steps against 160 and
+        # skip the audit on a long run with hours left. Give them the real time.
+        limits = [t for t in (seconds, session.time_left()) if t is not None]
+        if limits:
+          minutes = max(1.0, (min(limits) - STOP_BEFORE_SEC) / 60)
+          extra_env = {"PLE_AGENT_TIMEOUT_MINUTES": f"{minutes:.1f}", **extra_env}
         return await until_over_budget(
             run,
             taskbridge.run_process(

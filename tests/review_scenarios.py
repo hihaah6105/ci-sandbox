@@ -124,7 +124,7 @@ def ok(name, cond, info=""):
   print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"\n     -> {str(info)[:1500]}"))
 
 
-def play(revision, check=CHECK, findings=FINDINGS, first=FIRST, review_step=None, solver_extra=None):
+def play(revision, check=CHECK, findings=FINDINGS, first=FIRST, review_step=None, solver_extra=None, hours=None):
   """One whole run; returns the session, the final table and what each pass saw."""
   global count
   count += 1
@@ -142,6 +142,8 @@ def play(revision, check=CHECK, findings=FINDINGS, first=FIRST, review_step=None
                 (review_step or "true",), "REVIEWER-TALK done."],
       reviser=[("ls /tmp/ple_notes /tmp/ple_review",), (put(f"{wd}/output/r.csv", revision),), "I updated the checklist.", "Checklist item C1 is done.", "Revised message."])
   s = Session(wd, "Write output/r.csv with the head of each pump line. Follow spec.txt.")
+  if hours:
+    s.deadline = time.monotonic() + hours * 3600
   asyncio.run(harness.solve(s))
   got = wd / "output" / "r.csv"
   return s, got.read_text() if got.exists() else None, {w: [t for x, t in SEEN if x == w] for w in ("solver", "reviewer", "reviser")}
@@ -205,6 +207,17 @@ os.environ.update(PLE_AUDIT="on", PLE_CHECKLIST_SENDBACKS="1", PLE_LEDGER="off")
 s, table, seen = play("never")
 rows, files, tab = stages_of(s)
 ok("15 checklist, self-audit and final message are separate stages", [r["ran"] for r in tab][:3] == ["first work", "checklist", "self-audit"] and tab[-1]["ran"] == "final message", tab)
+# Stage 2: 6 hours and none of our variables. PLE_MAX_STEPS=4 stands for a run past its 160 steps.
+keep = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PLE_")}
+os.environ["PLE_MAX_STEPS"] = "4"
+harness.stages.ON, limit, harness.MAX_COST = False, harness.MAX_COST, 0
+s, table, seen = play("never", hours=6)
+logs = "\n".join(s.logs)
+ok("15b with Stage 2 defaults a long run still gets its self-audit", table == FIRST and "PLE_AUDIT asked" in logs and '"left":1' in logs, logs[-900:])
+ok("15c with Stage 2 defaults there is no ledger, reviewer, stage saving or cost limit", not any(w in logs for w in ("PLE_LEDGER", "PLE_RULES", "review:", "PLE_STAGE", "agent cost")) and not seen["reviewer"], logs[-900:])
+os.environ.pop("PLE_MAX_STEPS")
+os.environ.update(keep)
+harness.MAX_COST = limit
 harness.stages.ON = False
 s, table, seen = play("never")
 ok("16 stage saving switched off leaves no trace", not any("PLE_STAGE" in l or "stage_" in l for l in s.logs) and table == FIRST, s.logs[-3:])
