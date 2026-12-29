@@ -48,9 +48,9 @@ google = gateway.serve("127.0.0.1", 0, Google)
 threading.Thread(target=google.serve_forever, daemon=True).start()
 
 
-def start(max_cost=100.0, minutes=0.0):
+def start(max_cost=100.0, minutes=0.0, judge=False):
   meter = gateway.Meter([.75, .075, 3.75], max_cost, minutes)
-  s = gateway.serve("127.0.0.1", 0, gateway.handler(M, meter, KEY, REAL, f"http://127.0.0.1:{google.server_port}", pause=0.01))
+  s = gateway.serve("127.0.0.1", 0, gateway.handler(M, meter, KEY, REAL, f"http://127.0.0.1:{google.server_port}", pause=0.01, judge=judge))
   threading.Thread(target=s.serve_forever, daemon=True).start()
   SEEN.clear(); PLAN.clear()
   return meter, f"http://127.0.0.1:{s.server_port}"
@@ -104,6 +104,11 @@ meter, url = start()
 PLAN[:] = ["cut"]
 post(url + PATH, ASK)
 check("a reply cut before its final totals still costs something", meter.cost >= .75, meter.cost)
+
+meter, url = start(judge=True)
+ask = {"model": M, "messages": [], "temperature": 0}
+codes = [post(url + "/v1/chat/completions", ask, "Bearer " + KEY, "Authorization")[0], post(url + PATH, ASK)[0]]
+check("the judge's requests go through unchanged, and it serves chat only", codes == [200, 404] and [b for *_, b in SEEN] == [ask], (codes, SEEN))
 
 # The real harness and Pi, with the entry's Stage 2 defaults.
 import harness

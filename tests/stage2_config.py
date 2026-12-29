@@ -42,12 +42,15 @@ check("other choices still get their settings", "PLE_MAX_COST_USD=1 " in (other 
 
 temp = tempfile.mkdtemp()
 (top / "entry/tools").symlink_to(ROOT / "tools")
-script = f'set -eo pipefail; source {ROOT}/.github/start_gateway.sh 0.75,0.075,3.75 1 60; curl -s --noproxy localhost -o /dev/null -w "%{{http_code}}" -d "{{}}" $MODEL_PROXY_URL/v1/chat/completions'
-r = subprocess.run(["bash", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "RUNNER_TEMP": temp, "GEMINI_API_KEY": "x", "PLE_GATEWAY_PORT": "4017"}, capture_output=True, text=True, timeout=60)
+script = f"""set -eo pipefail; source {ROOT}/.github/start_gateway.sh
+start_gateway judge 0.30,0.03,2.50 0.5 gemini-3.5-flash-lite; start_gateway model 0.75,0.075,3.75 1 60
+code() {{ curl -s --noproxy localhost -o /dev/null -w "%{{http_code}} " -H "Authorization: Bearer $2" -d '{{"model":"other"}}' $1/chat/completions; }}
+code $MODEL_PROXY_URL/v1 wrong; code $JUDGE_BASE_URL wrong; code $MODEL_PROXY_URL/v1 $MODEL_PROXY_KEY; code $JUDGE_BASE_URL $JUDGE_API_KEY
+echo; echo $JUDGE_BASE_URL $JUDGE_MODEL"""
+r = subprocess.run(["bash", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "RUNNER_TEMP": temp, "GEMINI_API_KEY": "x", "PLE_GATEWAY_PORT": "4017", "PLE_JUDGE_PORT": "4018"}, capture_output=True, text=True, timeout=60)
 time.sleep(0.5)
-with socket.socket() as probe:
-  gone = probe.connect_ex(("127.0.0.1", 4017)) != 0
-check("the gateway starts, wants its key, and stops with the step", "is up" in r.stdout and "401" in r.stdout and gone, (r.stdout, r.stderr))
+gone = all(socket.socket().connect_ex(("127.0.0.1", p)) for p in (4017, 4018))
+check("both gateways start, want their own keys, and stop with the step", "401 401 404 404" in r.stdout and "http://localhost:4018/v1 gemini-3.5-flash-lite" in r.stdout and gone, (r.stdout, r.stderr))
 
 if len(sys.argv) > 1:
   sys.path.insert(0, sys.argv[1])

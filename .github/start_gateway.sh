@@ -1,17 +1,36 @@
-# Sourced by the workflow: starts tools/gateway.py and points the kit at it.
-# Usage: source start_gateway.sh PRICE MAX_COST MINUTES   (needs GEMINI_API_KEY)
-MODEL_PROXY_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-echo "::add-mask::$MODEL_PROXY_KEY"
-export MODEL_PROXY_KEY MODEL_PROXY_URL="http://localhost:${PLE_GATEWAY_PORT:-4000}"
-UPSTREAM_KEY="$GEMINI_API_KEY" python3 "$GITHUB_WORKSPACE/entry/tools/gateway.py" --model gemini-3.8-flash \
-  --price "$1" --max-cost "$2" --minutes "$3" --port "${PLE_GATEWAY_PORT:-4000}" > "$RUNNER_TEMP/gateway.log" 2>&1 &
-GATEWAY_PID=$!
-trap 'kill $GATEWAY_PID 2>/dev/null' EXIT
-for try in $(seq 1 20); do
-  curl -fsS --noproxy localhost -o /dev/null "$MODEL_PROXY_URL/health" 2>/dev/null && break
-  if [ "$try" = 20 ] || ! kill -0 $GATEWAY_PID 2>/dev/null; then
-    echo "::error::the model gateway did not start, so nothing was spent"; cat "$RUNNER_TEMP/gateway.log"; exit 1
+# Sourced by the workflow: starts copies of tools/gateway.py.   Needs GEMINI_API_KEY.
+#   start_gateway model PRICE MAX_COST MINUTES    the kit's MODEL_PROXY_ settings
+#   start_gateway judge PRICE MAX_COST JUDGE_MODEL    the JUDGE_ settings
+GATEWAY_PIDS=""
+trap 'kill $GATEWAY_PIDS 2>/dev/null' EXIT
+
+start_gateway() {
+  local kind=$1 last=$4 key port log url
+  key=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+  echo "::add-mask::$key"
+  if [ "$kind" = judge ]; then
+    port=${PLE_JUDGE_PORT:-4001} log="$RUNNER_TEMP/judge.log"
+    set -- "$2" "$3" --model "$last" --judge
+  else
+    port=${PLE_GATEWAY_PORT:-4000} log="$RUNNER_TEMP/gateway.log"
+    set -- "$2" "$3" --model gemini-3.8-flash --minutes "$last"
   fi
-  sleep 0.5
-done
-echo "model gateway is up"
+  url="http://localhost:$port"
+  UPSTREAM_KEY="$GEMINI_API_KEY" MODEL_PROXY_KEY="$key" python3 "$GITHUB_WORKSPACE/entry/tools/gateway.py" \
+    --price "$1" --max-cost "$2" "${@:3}" --port "$port" > "$log" 2>&1 &
+  local pid=$!
+  GATEWAY_PIDS="$GATEWAY_PIDS $pid"
+  for try in $(seq 1 20); do
+    curl -fsS --noproxy localhost -o /dev/null "$url/health" 2>/dev/null && break
+    if [ "$try" = 20 ] || ! kill -0 $pid 2>/dev/null; then
+      echo "::error::the $kind gateway did not start, so nothing was spent"; cat "$log"; exit 1
+    fi
+    sleep 0.5
+  done
+  if [ "$kind" = judge ]; then
+    export JUDGE_BASE_URL="$url/v1" JUDGE_API_KEY="$key" JUDGE_MODEL="$last"
+  else
+    export MODEL_PROXY_URL="$url" MODEL_PROXY_KEY="$key"
+  fi
+  echo "$kind gateway is up"
+}

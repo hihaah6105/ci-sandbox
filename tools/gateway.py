@@ -9,8 +9,13 @@ routes to your own key. This one runs on the test machine, outside the entry.
 It serves one model, over the two routes we need:
   /v1beta/models/<model>:generateContent and :streamGenerateContent  (Pi)
   /v1/chat/completions                                 (the kit's reach test)
+A second copy with --judge serves the judge model, which the grader then reaches at
+this machine's own address. Trials 3 and 6 lost their grades because the grader
+sits behind a network filter that can block address lookups (harbor issue 3312);
+an address on this machine needs no lookup. It also gives grading a cost limit.
+
 Like the official gateway it asks for the highest thinking level when a request
-sets none, and refuses tools that Google runs itself, such as web search.
+sets none (the judge's requests are left alone), and refuses tools that Google runs itself, such as web search.
 
 It also stops the spending. The entry must run exactly as submitted, so our cost
 and time limits cannot be written into it; they are kept here instead. Past
@@ -147,7 +152,7 @@ class Meter:
 
 
 def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str,
-            pause: float = 3.0):
+            pause: float = 3.0, judge: bool = False):
   native = re.compile(rf"/v1beta/models/{re.escape(model)}:(generateContent|streamGenerateContent)")
 
   class Gateway(http.server.BaseHTTPRequestHandler):
@@ -185,7 +190,7 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
                or (self.headers.get("Authorization") or "").removeprefix("Bearer "))
       if not hmac.compare_digest(given.encode(), key.encode()):
         return self.refuse(401, "wrong MODEL_PROXY_KEY")
-      is_native, chat = native.fullmatch(url.path), url.path == "/v1/chat/completions"
+      is_native, chat = not judge and native.fullmatch(url.path), url.path == "/v1/chat/completions"
       try:
         data = json.loads(body)
         assert isinstance(data, dict)
@@ -205,7 +210,7 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
         target = url.path + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
         auth = {"x-goog-api-key": upstream_key}
       else:
-        if not any(data.get(k) is not None for k in EFFORTS):
+        if not judge and not any(data.get(k) is not None for k in EFFORTS):
           data["reasoning_effort"] = "high"
         if data.get("stream"):  # without this a streamed reply shows no bill
           data["stream_options"] = {**(data.get("stream_options") or {}), "include_usage": True}
@@ -266,6 +271,7 @@ def main() -> None:
   ap.add_argument("--price", required=True, help="US dollars per million: fresh,cached,output")
   ap.add_argument("--max-cost", type=float, required=True)
   ap.add_argument("--minutes", type=float, default=0, help="0 = no time limit")
+  ap.add_argument("--judge", action="store_true", help="serve the judge: chat only, requests unchanged")
   ap.add_argument("--host", default="0.0.0.0")  # containers reach it over Docker's bridge
   ap.add_argument("--port", type=int, default=4000)
   a = ap.parse_args()
@@ -277,7 +283,7 @@ def main() -> None:
     sys.exit("MODEL_PROXY_KEY (20 characters or more) and UPSTREAM_KEY are needed")
   meter = Meter(price, a.max_cost, a.minutes)
   print(f"PLE_GATEWAY serving {a.model} on port {a.port}, limit ${a.max_cost:g}", flush=True)
-  serve(a.host, a.port, handler(a.model, meter, key, upstream_key, UPSTREAM)).serve_forever()
+  serve(a.host, a.port, handler(a.model, meter, key, upstream_key, UPSTREAM, judge=a.judge)).serve_forever()
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ ok("3b Gemini 3.8 Flash has its own price, so the cost limit works", "PLE_MAX_CO
 p, _ = config(*flash[:8], "0", *flash[9:])
 ok("3c Gemini 3.8 Flash without a cost limit is refused", p.returncode != 0 and "max_cost above 0" in p.stderr, p.stderr)
 order = re.findall(r"inputs\.(\w+)", re.search(r'python3 - ("\$\{\{ inputs.*?) <<', flow).group(1))
-ok("4 the form passes its values in the order the script reads", order == "max_steps agent_minutes state_mode rate_rpm checklist config inventory ledger max_cost review write_check draft_nudge apps_note".split(), order)
+ok("4 the form passes its values in the order the script reads", order == "max_steps agent_minutes state_mode rate_rpm checklist config inventory ledger max_cost review write_check draft_nudge apps_note grade_stages".split(), order)
 
 
 def tgz(text):

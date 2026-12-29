@@ -150,6 +150,10 @@ on:
         description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and submission.flash38.yaml). The judge is extra. 0 = no limit.'
         required: true
         default: '1.00'
+      regrade_run:
+        description: 'Grade the saved files of an earlier run again, without running the agent: the number after /actions/runs/ in its address. Use the same task and config. Empty = a normal run.'
+        required: false
+        default: ''
       state_mode:
         description: >-
           transcript keeps the whole conversation and caches it (run 16 showed
@@ -162,6 +166,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # regrade_run fetches the locked results of an earlier run
 
 jobs:
   # Turn the comma-separated input into a matrix, one job per task.
@@ -412,6 +417,15 @@ jobs:
           done
           echo "::error::the Modal server did not answer in about 20 minutes"; exit 1
 
+      - name: Fetch the saved files of an earlier run
+        if: inputs.regrade_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+          TASK: ${{ matrix.task }}
+          OLD_RUN: ${{ inputs.regrade_run }}
+        run: bash "$GITHUB_WORKSPACE/entry/.github/fetch_run.sh" "$OLD_RUN" "$TASK"
+
       - name: Run the task
         working-directory: kit
         env:
@@ -431,6 +445,7 @@ jobs:
           JUDGE_MODEL: ${{ inputs.judge || 'gemini-3.5-flash-lite' }}
           PLE_AGENT_TIMEOUT_MINUTES: ${{ inputs.agent_minutes }}
           PLE_MAX_STEPS: ${{ inputs.max_steps }}
+          PLE_REGRADE: ${{ inputs.regrade_run != '' && 'on' || 'off' }}
         run: |
           set -o pipefail
           # An open-weight judge on our own server (PLE FAQ: "a local
@@ -448,8 +463,15 @@ jobs:
             export JUDGE_MODEL=gemma-4-26b
             echo "judge: self-hosted gemma-4-26b"
           fi
+          source "$GITHUB_WORKSPACE/entry/.github/start_gateway.sh"
+          # The grader reaches the judge through this machine, so it needs no
+          # address lookup. Price: gemini-3.5-flash-lite (see above). Grading one
+          # run costs well under $0.50; stage grading repeats it up to 7 times.
+          if [ "${{ inputs.judge }}" != "self-hosted-gemma" ]; then
+            start_gateway judge 0.30,0.03,2.50 "${{ inputs.grade_stages == 'on' && '2.00' || '0.50' }}" "$JUDGE_MODEL"
+          fi
           if [ "${{ inputs.config }}" = "submission.stage2.yaml" ]; then
-            source "$GITHUB_WORKSPACE/entry/.github/start_gateway.sh" "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
+            start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
           fi
           bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "${{ inputs.max_cost }}"
           # The kit ends with a commit-readiness check that fails here because
@@ -473,7 +495,8 @@ jobs:
           TASK: ${{ matrix.task }}
         run: |
           mkdir -p "$RUNNER_TEMP/score"
-          grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/gateway.log" 2>/dev/null | tail -1 || true
+          grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/gateway.log" 2>/dev/null | tail -1 | sed 's/^/agent: /' || true
+          grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/judge.log" 2>/dev/null | tail -1 | sed 's/^/judge: /' || true
           if grep -rqs "PLE_RESUME free_tier_stop" "$RUNNER_TEMP/run.log" kit/runs; then
             echo "::warning::stopped early: the Gemini key is on the free tier"
           fi
@@ -514,8 +537,8 @@ jobs:
           [ "${#RESULTS_PASSWORD}" -ge 20 ] || { echo "no password, so nothing is kept"; exit 1; }
           mkdir -p "$RUNNER_TEMP/locked"
           cp "$RUNNER_TEMP/run.log" run.log 2>/dev/null || true
-          cp "$RUNNER_TEMP/gateway.log" gateway.log 2>/dev/null || touch gateway.log
-          zip -qr "$RUNNER_TEMP/ple-$TASK.zip" entry/artifacts kit/runs run.log gateway.log >/dev/null 2>&1 || echo "zip exit code $?"
+          for f in gateway.log judge.log; do cp "$RUNNER_TEMP/$f" "$f" 2>/dev/null || touch "$f"; done
+          zip -qr "$RUNNER_TEMP/ple-$TASK.zip" entry/artifacts kit/runs run.log gateway.log judge.log >/dev/null 2>&1 || echo "zip exit code $?"
           cd "$RUNNER_TEMP"
           7z a -mhe=on -mx=1 -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" "ple-$TASK.zip" >/dev/null
           7z t -p"$RESULTS_PASSWORD" "locked/ple-$TASK.7z" >/dev/null
