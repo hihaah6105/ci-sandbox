@@ -261,6 +261,61 @@ export function requiredOutputs(instruction: string, workdir: string): string[] 
 	return [...out].slice(0, 12);
 }
 
+/**
+ * Files the task asks for anywhere else. Trial 6: the memo belonged in the task
+ * folder itself, no rule above matched, and the harness never knew that it was
+ * required. A file name counts when words about writing come shortly before it,
+ * in the instruction or in task.md, and no such file exists when the run starts.
+ * `bare` names came without a folder, so any folder will do for them.
+ */
+const NAMED = String.raw`
+import base64, json, os, re, sys
+workdir, text = sys.argv[1], base64.b64decode(sys.argv[2]).decode("utf8", "ignore")
+base = re.search(r"working in \x60([^\x60]+)\x60", text, re.I)
+base = base.group(1) if base else workdir
+have = set()
+for root, dirs, files in os.walk(workdir):
+    dirs[:] = [d for d in dirs if not d.startswith(".")]
+    if root[len(workdir):].count("/") > 7:
+        dirs[:] = []
+    have.update(f.lower() for f in files)
+    if root[len(workdir):].count("/") <= 2:
+        for f in files:
+            if f.lower() in ("task.md", "brief.md"):
+                text += "\n" + open(os.path.join(root, f), errors="ignore").read()[:100000]
+VERB = re.compile(r"\b(sav|writ|creat|produc|deliver|submi|output|place|put|prepar|export|generat|draft|name it|named|call it|return)", re.I)
+FILE = re.compile(r"(?<![\w./:-])((?:\./|/)?(?:[\w.-]+/)*[\w-][\w.-]*\.(?:zip|xlsx|csv|tsv|json|docx|pptx|dxf|pdf|md|txt|html|ifc|py|svg|png))(?![\w/])", re.I)
+paths, bare = [], []
+for m in FILE.finditer(text):
+    p = m.group(1)
+    if not VERB.search(text[max(0, m.start() - 250):m.start()]) or os.path.basename(p).lower() in have or ("/tmp/" in p and not p.startswith(workdir)):
+        continue
+    if "/" in p.replace("./", "", 1) or p.startswith("./"):
+        full = os.path.normpath(p if p.startswith("/") else os.path.join(base, p))
+        if full not in paths and not os.path.exists(full):
+            paths.append(full)
+    elif p not in bare:
+        bare.append(p)
+bare = [b for b in bare if not any(os.path.basename(p) == b for p in paths)]
+print(json.dumps({"paths": paths[:12], "bare": bare[:12]}))
+`;
+
+export interface Named {paths: string[]; bare: string[]}
+/** Call it before the model starts: later its own files would look like inputs. */
+export async function namedOutputs(relay: Relay, instruction: string, workdir: string): Promise<Named> {
+	try {
+		const script = Buffer.from(NAMED).toString('base64');
+		const text = Buffer.from(instruction).toString('base64');
+		const r = await relay('exec', {command: `echo ${script} | base64 -d > /tmp/ple_named.py && python3 /tmp/ple_named.py ${JSON.stringify(workdir)} ${text}`, timeout_sec: 60});
+		const found = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as Named;
+		console.error(`PLE_NAMED ${JSON.stringify(found)}`);
+		return found;
+	} catch (err) {
+		console.error(`PLE_NAMED failed: ${String(err).slice(0, 200)}`);
+		return {paths: [], bare: []};
+	}
+}
+
 export function registerWriteCheck(pi: ExtensionAPI, relay: Relay, workdir: string, env = process.env) {
 	if ((env.PLE_WRITECHECK || 'on') !== 'on') return;
 	// After a review the prompt is the reviewer's findings, not the task (review.py).

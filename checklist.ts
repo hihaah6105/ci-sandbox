@@ -20,9 +20,11 @@ import {consistencyProblems} from './consistency.ts';
 import {LEDGER, LEDGER_NOTE, ledgerChecker, ledgerOn, notesSaver, proofProblems, runProof} from './ledger.ts';
 import {COLUMNS_NOTE, columnsOn} from './columns.ts';
 import {readFileSync} from 'node:fs';
-import {addLine, loadLines} from './state.ts';
+import {addLine, load, loadLines, save} from './state.ts';
+import type {Row} from './inventory.ts';
+import {SKIPPED, notRuledOut, openedText, unopened} from './opened.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
-import {requiredOutputs} from './writecheck.ts';
+import {type Named, namedOutputs, requiredOutputs} from './writecheck.ts';
 
 export type Mode = 'off' | 'self' | 'verify';
 export type Relay = (route: string, body: object) => Promise<{output?: string; content_b64?: string}>;
@@ -205,7 +207,7 @@ import base64, json, os, re, sys, zipfile, io
 req = json.loads(base64.b64decode(sys.argv[1]))
 since = req.get("since") or 0
 workdir = req.get("workdir") or "/"
-PLACE = re.compile(r"\b(TBD|TODO|lorem ipsum|PLACEHOLDER|FIXME|to be determined|INSERT .{0,20} HERE)\b", re.I)
+PLACE = re.compile(r"\b(TBD|TODO|lorem ipsum|FIXME|to be determined|INSERT .{0,20} HERE)\b|(?-i:\bPLACEHOLDER\b)|[\[<{(]\s*placeholder|\bplaceholder (?:text|value|here)\b", re.I)
 NUM = re.compile(r"[-+]?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?")
 TEXTY = (".xml", ".txt", ".csv", ".md", ".json", ".html", ".htm", ".tex", ".svg", ".py", ".yaml", ".yml", ".rels")
 def text_of(data, depth=0):
@@ -544,6 +546,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const saveNotes = notesSaver(relay, [LEDGER, AUDIT, '/tmp/ple_notes/design.py']);
 	const maxSizes = new Map<string, number>();
 	let frozen: Map<string, string> | undefined;
+	let named: Named | undefined;
 	let since = 0;
 	const log: string[] = loadLines(env as any, 'opened.jsonl');
 	const opened = (what: string) => {
@@ -582,13 +585,18 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		return r.output ?? '';
 	};
 
-	pi.on('before_agent_start', (event) => {
+	pi.on('before_agent_start', async (event) => {
 		if (!instruction) instruction = event.prompt;
+		named = load<Named>(env as any, 'named.json');
+		if (!named) save(env as any, 'named.json', (named = await namedOutputs(relay, instruction, workdir)));
 		event.systemPromptOptions.appendSystemPrompt = (event.systemPromptOptions.appendSystemPrompt ?? '') + note(mode) + (ledgerOn(env) ? LEDGER_NOTE + (columnsOn(env) ? COLUMNS_NOTE : '') : '');
 	});
 
+	let drafted = false;
 	pi.on('tool_result', async (event) => {
 		const input = event.input ?? {};
+		const wrote = event.toolName === 'read' ? '' : typeof input.path === 'string' ? input.path : typeof input.command === 'string' ? input.command : '';
+		if (!drafted && !wrote.includes(NOTES_DIR)) drafted = [...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...(named?.bare ?? [])].some((f) => wrote.includes(f.split('/').pop() ?? f));
 		if (event.toolName === 'read' && typeof input.path === 'string') opened(input.path);
 		if (event.toolName === 'bash' && typeof input.command === 'string') opened(input.command);
 		// The first valid checklist is frozen: later versions may add items, not drop them.
@@ -604,8 +612,24 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		}
 	});
 
-	pi.on('turn_end', () => {
+	// Every project file is opened or ruled out (opened.ts).
+	const openedOn = (env.PLE_OPENED || 'on') === 'on';
+	let openedAsks = 0;
+	const neverOpened = async (): Promise<string[]> => {
+		const rows = openedOn ? load<Row[]>(env as any, 'inventory.json') : undefined;
+		if (!Array.isArray(rows)) return [];
+		let rest = unopened(rows, log);
+		if (rest.length) rest = notRuledOut(rest, await exec(`cat ${SKIPPED} 2>/dev/null`).catch(() => ''));
+		openedAsks += 1;
+		console.error(`PLE_OPENED ${JSON.stringify({ask: openedAsks, files: rows.length, unopened: rest.length})}`);
+		return rest.length ? [openedText(rest)] : [];
+	};
+	pi.on('turn_end', async () => {
 		turns += 1;
+		if (drafted && openedAsks === 0) {
+			const [text] = await neverOpened();
+			if (text) return {entries: [{type: 'custom_message', customType: 'ple-opened', display: true, content: `You have started a deliverable, but ${text}`}]};
+		}
 		if (frozen || reminded || turns < remindAt) return;
 		reminded = true;
 		console.error(`PLE_CHECKLIST reminder ${JSON.stringify({turns})}`);
@@ -663,7 +687,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	// Run 59: the model zipped its files one folder above the output folder the
 	// instruction names, and the stop check never said the graded file was missing.
 	const missingOutputs = async (): Promise<string[]> => {
-		const required = requiredOutputs(instruction, workdir);
+		const bare = new Set((named?.bare ?? []).map((f) => `${workdir.replace(/\/+$/, '')}/${f}`));
+		const required = [...new Set([...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...bare])];
 		if (!required.length) return [];
 		const py =
 			`import json,os,sys\nreq=json.loads(sys.argv[1]);w=sys.argv[2];out=[]\n` +
@@ -681,7 +706,8 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const raw = await exec(`echo ${b64} | base64 -d | python3 - ${JSON.stringify(JSON.stringify(required))} ${JSON.stringify(workdir)}`).catch(() => '');
 		try {
 			const res = JSON.parse(raw.trim().split('\n').pop() ?? '[]') as [string, string[]][];
-			return res.map(([p, hits]) =>
+			// A file asked for by name alone may be in any folder.
+			return res.filter(([p, hits]) => !(bare.has(p) && hits.length)).map(([p, hits]) =>
 				`${p} does not exist (or is empty): the instruction asks for it there, and only that path is graded.` +
 				(hits.length ? ` A file with that name is at ${hits.join(', ')}: rebuild it at the required path.` : ` Write it now with what you have, then improve it.`),
 			);
@@ -788,6 +814,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
 			}
 			if (sendbacks === 0) {
+				checks.push(...(await neverOpened()));
 				const miss = uncovered(items, instruction);
 				if (miss.length) checks.push(`These parts of the instruction ask for something but no item quotes them. Add items for any that are real work:\n  - ${miss.join('\n  - ')}`);
 			}

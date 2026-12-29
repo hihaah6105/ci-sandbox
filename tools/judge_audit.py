@@ -4,14 +4,27 @@ Usage: python3 tools/judge_audit.py <verifier dir> [<verifier dir> ...]
 
 For each rubric item the judge credited, checks whether its quoted evidence
 actually appears in the rendered deliverable text the judge saw (renderings/
-*.txt plus the final message). Credit whose evidence is not in the text, or
-whose evidence repeats the rubric wording, is listed as suspect. Reads only
-the grader's own outputs; never used by the agent.
+*.txt plus the final message). Suspect: a quote less than 80% present, or
+evidence that repeats the grading notes. In trial 6 the judge invented parts of
+its quotes and gave 1.0 to a memo worth about 0.35 on a careful reading. An item
+that is not suspect can still be wrong. The printout names items by number and
+never shows task or grader text. Reads only the grader's own outputs; never used
+by the agent.
 """
 import glob, json, os, re, sys
 
 def norm(s):
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+def share(quote, text):
+    """How much of a quote is in the text, by runs of 4 words. "..." splits it."""
+    hit = total = 0
+    for piece in re.split(r"\.\.\.|\u2026|\[[^\]]*\]", quote):
+        w = norm(piece).split()
+        runs = [" ".join(w[i:i + 4]) for i in range(max(1, len(w) - 3))] if w else []
+        total += len(runs)
+        hit += sum(1 for r in runs if " %s " % r in " %s " % text)
+    return hit / total if total else 0.0
 
 def audit(vdir):
     g = json.load(open(os.path.join(vdir, "grade.json")))
@@ -23,29 +36,30 @@ def audit(vdir):
         texts.append(open(fm[0], errors="ignore").read())
     seen = norm(" ".join(texts))
     credited = [x for x in g.get("grades", []) if (x.get("credited_fraction") or x.get("score") or 0) > 0]
+    rubric = {x.get("index"): norm(" ".join(str(x.get(k) or "") for k in ("criterion", "title", "description", "requirement", "text", "name"))) for x in g.get("grades", [])}
     suspect = []
     for x in credited:
         ev = x.get("evidence") or ""
-        quotes = re.findall(r"[\"“']([^\"”']{12,})[\"”']", ev) or [ev]
-        found = False
-        for q in quotes:
-            words = norm(q).split()
-            # any run of 6 consecutive evidence words found in the text counts
-            for i in range(0, max(1, len(words) - 5)):
-                if " ".join(words[i:i + 6]) in seen:
-                    found = True
-                    break
-            if found:
-                break
-        rubricish = bool(re.search(r"\bStates that\b|\bThe memo (states|explicitly)", ev))
-        if not found or rubricish:
-            suspect.append((x["index"], x.get("weight"), ev[:110].replace("\n", " ")))
+        quotes = [q for q in re.findall(r"[\"\u201c']([^\"\u201d]{12,}?)[\"\u201d'](?=[\s.,;:)]|$)", ev)]
+        parts = quotes or [ev]
+        worst = min((share(q, seen) for q in parts), default=0.0)
+        why = []
+        if not ev.strip():
+            why.append("no evidence given")
+        elif worst < (0.8 if quotes else 0.3):
+            why.append("%d%% of %s is in the files" % (round(100 * worst), "a quote" if quotes else "the evidence"))
+        if any(len(norm(q).split()) >= 8 and share(q, rubric.get(x.get("index"), "")) >= 0.6 for q in parts):
+            why.append("repeats the grading notes")
+        if why:
+            suspect.append((x["index"], x.get("weight") or 1, "; ".join(why)))
     w_all = sum(x.get("weight", 1) for x in g.get("grades", []))
     w_sus = sum(w for _, w, _ in suspect)
     score = g.get("score")
+    if score is None:  # older grades hold no total: work it out from the items
+        score = sum(x.get("weight", 1) * (x.get("credited_fraction") or x.get("score") or 0) for x in g.get("grades", [])) / (w_all or 1)
     print(f"{vdir}\n  judge={g.get('judge_model')} score={score:.3f} credited={len(credited)} suspect={len(suspect)} "
-          f"suspect weight={w_sus}/{w_all} -> score without suspect credit <= {max(0.0, (score or 0) - w_sus / w_all):.3f}")
-    for s in suspect[:6]:
+          f"suspect weight={w_sus}/{w_all} -> score without suspect credit <= {max(0.0, score - w_sus / w_all):.3f}")
+    for s in suspect:
         print("   suspect item", s)
 
 for d in sys.argv[1:]:
