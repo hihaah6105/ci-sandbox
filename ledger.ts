@@ -338,7 +338,7 @@ problems = ["Ledger: %d rule(s) %s: %s%s" % (len(bad[k]), text, "; ".join(bad[k]
 if len(binding) >= 3 and len(gap) > 0.3 * len(binding):
     problems.append("Ledger: %d of the %d current documents that state binding rules have no row: %s. Add their rules, or one not_applicable row with the reason"
                     % (len(gap), len(binding), ", ".join(gap[:10])))
-done(problems, rules=len(rules), ids=sorted(seen), records=len(recs), unread=unread[:5], binding=len(binding), gap=len(gap),
+done(problems, rules=len(rules), ids=sorted(seen), quote_ids=[x.split(" (")[0] for x in bad["quote"]], records=len(recs), unread=unread[:5], binding=len(binding), gap=len(gap),
      **count, **{"bad_" + k: len(v) for k, v in bad.items()})
 `;
 
@@ -585,7 +585,8 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 		const filler = [...fillerRows(rules)];
 		if (filler.length) problems.push(`Ledger: ${filler.length} row(s) carry the same copied values for different rules, so they prove nothing and do not count: ${filler.slice(0, 8).map((i) => rules[i].id).join(', ')}. For each rule that applies, give its own check, limit and actual from the deliverables. Set the others aside with a reason that fits them, at most 25 for one reason`);
 		const skip = new Set(filler);
-		kept = rules.filter((_, i) => !skip.has(i));
+		// Copied rows never replace what is remembered.
+		kept = [...rules.filter((_, i) => !skip.has(i)), ...(restored ? [] : lost)];
 		save(env, 'ledger_rows.json', kept);
 		return {problems, filler, restored};
 	};
@@ -596,8 +597,13 @@ export function ledgerChecker(relay: Relay, workdir: string, env: NodeJS.Process
 			const own = await guard();
 			const b64 = Buffer.from(LEDGER_CHECK).toString('base64');
 			const r = await relay('exec', {command: `echo ${b64} | base64 -d > /tmp/ple_ledger.py && python3 /tmp/ple_ledger.py ${JSON.stringify(workdir)} ${LEDGER}`, timeout_sec: 120});
-			const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {problems: string[]; stats: {ids?: string[]}};
-			const {ids = [], ...stats} = res.stats;
+			const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {problems: string[]; stats: {ids?: string[]; quote_ids?: string[]}};
+			const {ids = [], quote_ids = [], ...stats} = res.stats;
+			// A row told to correct its quote may change it without being put back.
+			if (quote_ids.length) {
+				kept = kept.filter((r) => !quote_ids.includes(String(r.id ?? '')));
+				save(env, 'ledger_rows.json', kept);
+			}
 			const gone = [...seen].filter((id) => !ids.includes(id));
 			for (const id of ids) seen.add(id);
 			const problems = [...res.problems];

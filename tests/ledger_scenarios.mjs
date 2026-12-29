@@ -238,6 +238,27 @@ console.log('== T5. Copied rows, a shrunk ledger, and a second pass (trial 5)');
   ok('T6 a new ledger that reuses an id still loses nothing', back.length === 3 && new Set(back.map((r) => r.id)).size === 3 && !back.some((r) => r.id === 'R1'), back);
   ok('T7 a corrected quote is not a deleted row', lostRows([rule(), HOLD, FLOW], [rule({quote: 'Flushing velocity shall be at least 5 fps'}), HOLD]).map((r) => r.id).join() === 'R3');
 
+  const flood = [...fake, ...Array.from({length: 5}, (_, i) => rule({id: `G${i}`, quote: `Part ${i} needs at least 1 bolt in place`, limit: {op: '<=', value: 1}, actual: 1, check: 'verified'}))];
+  ok('T7b copied rows are found even when their quote holds the copied number', fillerRows(flood).size === 349);
+  {
+    const wdF = task({'r.csv': GOOD}, [rule(), HOLD, FLOW]);
+    const check = ledgerChecker(relay, wdF, ON);
+    await check();
+    writeFileSync(LEDGER, JSON.stringify({rules: flood}));
+    await check();
+    const mid = JSON.parse(readFileSync(LEDGER, 'utf8')).rules.length;
+    writeFileSync(LEDGER, JSON.stringify({rules: flood.slice(-5).map((r) => ({...r, limit: {op: '>=', value: 1}, actual: 2, check: 'counted ' + r.id}))}));
+    await check();
+    const end = JSON.parse(readFileSync(LEDGER, 'utf8')).rules.map((r) => r.quote);
+    ok('T7c a flood of copied rows does not make the harness forget the real ones (trial 5 order)', mid === 352 && end.length === 8 && [rule(), HOLD, FLOW].every((r) => end.includes(r.quote)), {mid, end});
+    const wdQ = task({'r.csv': GOOD}, [rule({quote: 'Every valve is painted blue by the owner'}), HOLD, FLOW]);
+    const c2 = ledgerChecker(relay, wdQ, ON);
+    const said = (await c2()).join();
+    writeFileSync(LEDGER, JSON.stringify({rules: [rule(), HOLD, FLOW]}));
+    const p2 = await c2();
+    ok('T7d a wrong quote that the model corrects is not put back', /quote that is not in the document/.test(said) && p2.length === 0, p2);
+  }
+
   const docs = {'big.txt': Array.from({length: 20}, (_, i) => `Item kind ${String.fromCharCode(97 + i)}${i} shall be at least ${i + 40} mm wide.`).join('\n')};
   const wd = task({'r.csv': GOOD}, many(20, () => ({source: 'big.txt', limit: {op: '<=', value: 1}, actual: 1})), docs);
   writeFileSync(NOTES + '/rule_lines.tsv', docs['big.txt'].split('\n').map((l, i) => `L${i + 1}\thard\tbig.txt\t${l}`).join('\n') + '\n');

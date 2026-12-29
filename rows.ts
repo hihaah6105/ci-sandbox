@@ -18,6 +18,7 @@ const SAME_REASON = 25; // rows set aside for one reason, as for "dismissed" lin
 /** Indexes of rows that carry copied values instead of the rule they quote. */
 export function fillerRows(rules: LedgerRow[]): Set<number> {
 	const groups = new Map<string, number[]>();
+	const claims = rules.map((r) => (text(r.status) === 'met' ? [r.check, r.limit?.op, r.limit?.value, r.actual].map(text).join('|') : ''));
 	rules.forEach((r, i) => {
 		const status = text(r.status);
 		let key: string | undefined;
@@ -37,16 +38,23 @@ export function fillerRows(rules: LedgerRow[]): Set<number> {
 		const most = key.startsWith('limit') ? SAME_LIMIT : key.startsWith('check') ? SAME_CHECK : SAME_REASON + 1;
 		if (rows.length >= most && new Set(rows.map((i) => text(rules[i].quote))).size > 1) rows.forEach((i) => out.add(i));
 	}
+	// Trial 5: 5 of 344 copied rows quoted a sentence that happened to hold the copied number.
+	const copied = new Map<string, number>();
+	for (const i of out) if (claims[i]) copied.set(claims[i], (copied.get(claims[i]) ?? 0) + 1);
+	claims.forEach((c, i) => {
+		if (c && (copied.get(c) ?? 0) >= SAME_LIMIT) out.add(i);
+	});
 	return out;
 }
 
-/** Earlier rows that a shorter ledger no longer has, ready to be put back. */
+/** Earlier rows that the ledger no longer has, however long it is now, ready to be put back. */
 export function lostRows(kept: LedgerRow[], now: LedgerRow[]): LedgerRow[] {
-	if (now.length >= kept.length) return [];
-	const quotes = new Set(now.map((r) => text(r.quote)));
+	const quotes = now.map((r) => text(r.quote));
 	const byId = new Map(now.map((r) => [String(r.id ?? ''), words(r.quote)]));
 	const lost = kept.filter((r) => {
-		if (quotes.has(text(r.quote))) return false;
+		const old = text(r.quote);
+		// the same quote, or one made longer or shorter, is still there
+		if (quotes.some((q) => q === old || (Math.min(q.length, old.length) >= 12 && (q.includes(old) || old.includes(q))))) return false;
 		const same = byId.get(String(r.id ?? ''));
 		return !(same && overlap(same, words(r.quote)) >= 0.5); // a corrected quote is not a loss
 	});

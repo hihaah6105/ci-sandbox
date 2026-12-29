@@ -17,7 +17,7 @@ def ok(name, cond, info=""):
 
 
 flow = (ROOT / ".github/workflows/ple-dev-run.yml").read_text()
-code = re.search(r"<<'PY'\n(          import io, re, sys\n.*?)\n          PY\n", flow, re.S).group(1)
+code = re.search(r"<<'PY'\n(          import datetime, io, re, sys\n.*?)\n          PY\n", flow, re.S).group(1)
 code = "\n".join(l[10:] for l in code.split("\n"))
 
 
@@ -35,6 +35,12 @@ p, got = config(*base[:10], "on", "on", "on")
 ok("2 the three new switches can be on", all(w in got for w in ("PLE_WRITECHECK=on", "PLE_DRAFT=on", "PLE_APPS=on")), got)
 p, _ = config(*base[:10], "maybe", "on", "on")
 ok("3 a wrong value stops the run before anything is spent", p.returncode != 0 and "must be on or off" in p.stderr, p.stderr)
+shutil.copy(ROOT / "submission.flash38.yaml", top / "submission.flash38.yaml")
+flash = base[:5] + ["submission.flash38.yaml"] + base[6:]
+p, got = config(*flash)
+ok("3b Gemini 3.8 Flash has its own price, so the cost limit works", "PLE_MAX_COST_USD=0.9" in got and ("PLE_PRICE=0.75,0.075,3.75" in got or "PLE_PRICE=1.50,0.15,7.50" in got), p.stderr + got)
+p, _ = config(*flash[:8], "0", *flash[9:])
+ok("3c Gemini 3.8 Flash without a cost limit is refused", p.returncode != 0 and "max_cost above 0" in p.stderr, p.stderr)
 order = re.findall(r"inputs\.(\w+)", re.search(r'python3 - ("\$\{\{ inputs.*?) <<', flow).group(1))
 ok("4 the form passes its values in the order the script reads", order == "max_steps agent_minutes state_mode rate_rpm checklist config inventory ledger max_cost review write_check draft_nudge apps_note".split(), order)
 
