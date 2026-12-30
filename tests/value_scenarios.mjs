@@ -1,0 +1,82 @@
+// Value sources (value_sources.ts) and rule sentences in the prompt (rules.ts), on made-up documents.
+// Run from the repo root:  node --experimental-strip-types tests/value_scenarios.mjs
+import {execSync} from 'node:child_process';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {showRules} from '../extension/rules.ts';
+import {registerStopCheck} from '../extension/stop_check.ts';
+import {Numbers, valueProblems} from '../extension/value_sources.ts';
+import {NOTES, cleanContainer, finish, makeAgent, makeTask, ok, writeChecklist} from './support.mjs';
+
+await cleanContainer();
+const base = mkdtempSync(path.join(tmpdir(), 'ple-values-'));
+mkdirSync(NOTES + '/text/h', {recursive: true});
+mkdirSync(NOTES + '/text/admin', {recursive: true});
+const sources = async (file, numbers = new Numbers()) => {
+  const {drafts, noSource} = await valueProblems(makeTask(base, {}, {outputs: {required: [], paths: [file], bare: []}}), numbers);
+  return [...drafts, ...noSource].join('\n');
+};
+const doc = (f, t) => writeFileSync(`${NOTES}/text/${f}.txt`, t);
+doc('h/Drainage_Study_Accepted.pdf', 'The accepted peak inflow is 1,240 cfs. Crest length 118.5 ft. The spillway shall pass the peak inflow with at least 2.0 ft of freeboard.\nThe crest is grey.');
+doc('h/inflow_calc_draft.xlsx', 'case | cfs\nPMF trial | 1385\n');
+doc('admin/Permit_Letter.docx', 'Work must not start before 15 April.');
+writeFileSync(NOTES + '/inventory.json', JSON.stringify([{path: 'h/Drainage_Study_Accepted.pdf', bytes: 9}, {path: 'h/inflow_calc_draft.xlsx', bytes: 9}, {path: 'admin/Permit_Letter.docx', bytes: 9}]));
+const memo = base + '/memo.md';
+const check = async (text, n = new Numbers()) => { writeFileSync(memo, text); return sources(memo, n); };
+
+let r = await check('The accepted Drainage Study gives a peak inflow of 1,385 cfs.');
+ok('1 a value credited to the wrong document is found, with the file that holds it', /1,385: credited to h\/Drainage_Study_Accepted\.pdf, found only in h\/inflow_calc_draft\.xlsx/.test(r), r);
+r = await check('The accepted Drainage Study gives a peak inflow of 1,240 cfs and a crest of 118.5 ft.\nThe crest is 119 ft in the accepted drainage study, rounded.');
+ok('2 right values and a rounded one are not', r === '', r);
+r = await check('The draft file inflow_calc_draft.xlsx has 1385 cfs, which is not used.');
+ok('3 nor is a value credited to the file that holds it', r === '', r);
+let n = new Numbers(); n.input('elev = 4217.6; flow = 1240'); n.output('capacity 987.4');
+r = await check('The site is at elevation 4217.6 ft. The outlet passes 987.4 cfs. Figure 211 and Section 4.12 apply, dated 2024.', n);
+ok('4 a typed value with no source is listed; a tool result, a figure number and a year are not', /1 value\(s\) you typed/.test(r) && /4217\.6/.test(r) && !/987|211:|2024:/.test(r), r);
+r = await check('We assume a site elevation of 4217.6 ft.', n);
+ok('5 a stated assumption is fine', r === '', r);
+n = new Numbers(); n.output('head 33.25'); n.input('head = 33.25');
+r = await check('The head there is 33.25 ft.', n);
+ok('6 a value typed after a tool showed it has a source', r === '', r);
+execSync(`python3 -c "import docx; d=docx.Document(); d.add_paragraph('The accepted Drainage Study gives 1,385 cfs.'); d.save('${base}/memo.docx')"`);
+ok('7 Word files are read too', /1,385/.test(await sources(base + '/memo.docx')));
+rmSync(base + '/memo.docx'); rmSync(memo);
+ok('8 a missing file is no problem here', (await sources(base + '/none.docx')) === '');
+doc('h/Probable_Flood_Routing_Memo.pdf', 'Routed peak 2,310 cfs.');
+r = await check('The PFR memo gives an inflow of 1,385 cfs.');
+ok('8a a document named by its initials is recognised', /credited to h\/Probable_Flood_Routing_Memo/.test(r), r);
+r = await check('The PVC pipe has 1,385 lb of load.\nThe PFR memo gives 2,310 cfs.');
+ok('8b other initials, and a right value, are not flagged', r === '', r);
+n = new Numbers(); n.input('4217.6');
+r = [await check('The site is at elevation 4217.6 ft.', n), await check('The site is at elevation 4217.6 ft.', n)];
+execSync(`cp /tmp/ple_harness/convert.py ${NOTES}/see.py; python3 ${NOTES}/see.py text ${memo}`);
+r.push(await check('The site is at elevation 4217.6 ft.', n));
+ok('8c reading the deliverable does not make it a source for itself', r.every((x) => /4217\.6/.test(x)), r);
+
+const rules = (shown = [], env = {}) => showRules(makeTask(base, env, {shown}));
+let p = await rules(['admin/Permit_Letter.docx']);
+doc('h/Site_Plan.pdf', 'The operator shall keep a signed log at the gate house.');
+ok('8d a rule without a number is shown when there is room', /signed log/.test(await rules()));
+ok('9 rule sentences are in the prompt with their document', /\[h\/Drainage_Study_Accepted\.pdf\]\n- The spillway shall pass the peak inflow with at least 2\.0 ft/.test(p) && !/grey|15 April/.test(p), p);
+doc('h/Huge_Spec.pdf', Array.from({length: 900}, (_, i) => `Item ${i} shall be at least ${i + 3} mm thick when placed near the wall of the basin.`).join('\n'));
+p = await rules();
+ok('10 one long specification does not push out the others, and the limit holds', p.length < 46_000 && /at least 2\.0 ft/.test(p) && /15 April/.test(p) && /more did not fit/.test(p), p.length);
+ok('11 PLE_SHOW_RULES=off adds nothing', (await rules([], {PLE_SHOW_RULES: 'off'})) === '');
+
+// Through the stop check.
+rmSync(memo, {force: true});
+const agent = makeAgent((pi) => registerStopCheck(pi, makeTask(base)));
+await agent.start(`Write the memo ${memo}`);
+writeFileSync(memo, 'The accepted Drainage Study gives a peak inflow of 1,385 cfs. ' + 'The basin drains to the east side of the site. '.repeat(12));
+const list = (o = {}) => writeChecklist([{id: 'C1', kind: 'write', quote: `Write the memo ${memo}`, target: memo, status: 'done', evidence: 'memo', ...o}]);
+list();
+r = await agent.stop();
+ok('12 the first stop sends the wrong credit back', /Value source/.test(r) && /1,385/.test(r), r);
+list({quote: 'something the task never said at all here'});
+r = await agent.stop();
+ok('13 the second does not repeat it, and checklist wording alone is no reason to go on', /final message/.test(r) && !/Value source|quote is not/.test(r), r);
+r = await check('The Permit Letter gives 1,240 cfs.');
+ok('14 a value held by another accepted file is not reported', r === '', r);
+rmSync(base, {recursive: true});
+finish();

@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 from pptx.util import Inches
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONVERT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "convert.py"))
+CONVERT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "container", "convert.py"))
 ROOT = tempfile.mkdtemp(prefix="ple_types_")
 T, OUT = ROOT + "/task", ROOT + "/notes"
 os.makedirs(T)

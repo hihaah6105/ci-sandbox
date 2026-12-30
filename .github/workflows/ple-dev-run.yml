@@ -73,79 +73,20 @@ on:
         default: '60'
       rate_rpm:
         description: >-
-          Calls per minute ceiling. Run 28 died at step 26 of 100 on a free-tier
+          Calls per minute ceiling. An early run died at step 26 of 100 on a free-tier
           per-minute quota: Gemini Flash-Lite answers in ~4s, so the loop ran at
           ~13/min against a 15 RPM limit. Use 12 for the free Google AI Studio
           tier, 0 (unpaced) for a paid endpoint like Anthropic.
         required: false
         default: "0"
-      checklist:
+      parts_off:
         description: >-
-          Rung 1 of the dev ladder (pi starter only). off = unchanged starter;
-          self = the model keeps a checklist and is sent back while items are
-          open; verify = as self, and each tick is checked against the files.
-        type: choice
-        default: verify
-        options: ["off", self, verify]
-      inventory:
-        description: >-
-          Rung 2 of the dev ladder (pi starter only). on = before the model
-          starts, convert every project file to text in the task container and
-          add a file inventory (scans, older revisions, sizes) to the prompt.
+          Parts of our harness to switch off for a comparison, with commas:
+          inventory, documents, rules, gaps, cases, checklist, opened, handover,
+          values, consistency, final, write_check, draft, apps, resume.
+          "all" = the official starter without our additions. Empty = everything on.
         required: false
-        default: 'on'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      review:
-        description: 'Separate reviewer (pi starter only). on = a second run with an empty memory checks the files, then the agent revises them. Costs more.'
-        required: true
-        default: 'off'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      ledger:
-        description: 'Rule ledger (pi starter only). on = the agent keeps one row per binding rule, and is sent back while a rule is unmet or not cited.'
-        required: true
-        default: 'off'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      write_check:
-        description: 'Check each file as the model writes it (pi starter only).'
-        required: true
-        default: 'on'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      draft_nudge:
-        description: 'Remind the model to save a first draft early (pi starter only).'
-        required: true
-        default: 'on'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      apps_note:
-        description: 'Tell the model which project apps, such as email, it can use (pi starter only).'
-        required: true
-        default: 'on'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
-      grade_stages:
-        description: 'After the run, also grade the files saved at each earlier stage. The agent does not run again, but the judge is called for each copy, which costs a little. Stops after 6 copies.'
-        required: true
-        default: 'off'
-        type: choice
-        options:
-          - 'off'
-          - 'on'
+        default: ''
       max_cost:
         description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and submission.flash38.yaml). The judge is extra. 0 = no limit.'
         required: true
@@ -172,15 +113,6 @@ on:
         description: 'Grade the saved files of an earlier run again, without running the agent: the number after /actions/runs/ in its address. Use the same task and config. Empty = a normal run.'
         required: false
         default: ''
-      state_mode:
-        description: >-
-          transcript keeps the whole conversation and caches it (run 16 showed
-          bounded mode caching only 26% of 1.16M tokens, because dropping a turn
-          invalidates the prefix). bounded is the old fixed-size state. This is
-          the A/B.
-        type: choice
-        default: transcript
-        options: [transcript, bounded]
 
 permissions:
   contents: read
@@ -291,29 +223,34 @@ jobs:
       - name: Choose the model config
         env:
           MODAL_GEMMA_URL: ${{ secrets.MODAL_GEMMA_URL }}
+          PARTS_OFF: ${{ inputs.parts_off }}
         run: |
           cd "$GITHUB_WORKSPACE/entry"
           if [ "${{ inputs.config }}" != "submission.yaml" ]; then
             cp "${{ inputs.config }}" submission.yaml
           fi
-          # Run 13 ran 138 steps with max_steps set to 80, because
-          # PLE_MAX_STEPS was exported on the runner and the harness reads it
-          # inside the task container, which only receives what the kit puts in
-          # serve.env. The same trap as the 401 in run 10. The settings that
-          # belong to our harness travel in the serve command itself, which is
-          # ours to write.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.state_mode }}" "${{ inputs.rate_rpm }}" "${{ inputs.checklist }}" "${{ inputs.config }}" "${{ inputs.inventory }}" "${{ inputs.ledger }}" "${{ inputs.max_cost }}" "${{ inputs.review }}" "${{ inputs.write_check }}" "${{ inputs.draft_nudge }}" "${{ inputs.apps_note }}" "${{ inputs.grade_stages }}" <<'PY'
+          # The harness runs in a container that only receives what the kit puts
+          # there, so settings exported on the runner do not reach it. They travel
+          # in the serve command itself.
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.rate_rpm }}" "${{ inputs.config }}" "${{ inputs.max_cost }}" "$PARTS_OFF" <<'PY'
           import datetime, io, re, sys
-          steps, minutes, mode, rpm, checklist, config = sys.argv[1:7]
-          inventory = (sys.argv[7] if len(sys.argv) > 7 else '') or 'off'
-          ledger, cost, review = sys.argv[8], float(sys.argv[9]), sys.argv[10]
-          if ledger not in ("on", "off") or review not in ("on", "off") or not 0 <= cost <= 5:
-            sys.exit("::error::ledger must be on or off, and max_cost 0 to 5")
+          steps, minutes, rpm, config, cost, off = sys.argv[1:7]
+          cost = float(cost)
+          if not 0 <= cost <= 5:
+            sys.exit("::error::max_cost must be 0 to 5")
+          # The switches of extension/settings.ts and harness.py.
+          SWITCHES = {
+              "inventory": "PLE_INVENTORY", "documents": "PLE_SHOW", "rules": "PLE_SHOW_RULES", "gaps": "PLE_GAPS",
+              "cases": "PLE_CASES", "checklist": "PLE_CHECKLIST", "opened": "PLE_OPENED", "handover": "PLE_HAND",
+              "values": "PLE_TRACE", "consistency": "PLE_CONSIST", "final": "PLE_FINAL", "write_check": "PLE_WRITECHECK",
+              "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME"}
+          off = [p for p in re.split(r"[,\s]+", off.strip()) if p]
+          if off == ["all"]:
+            off = list(SWITCHES)
+          if not set(off) <= set(SWITCHES):
+            sys.exit("::error::parts_off knows only: all, " + ", ".join(SWITCHES))
           # Standard price per million tokens: fresh input, cached input, output
           # (aistudio.google.com/docs/pricing, read 25 Dec 2026).
-          writes, draft, apps = sys.argv[11:14]
-          if not {writes, draft, apps} <= {"on", "off"}:
-            sys.exit("::error::write_check, draft_nudge and apps_note must be on or off")
           price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
           if config in ("submission.flash38.yaml", "submission.stage2.yaml"):  # doubles on 1 Jan 2027
             late = datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 31, 20, tzinfo=datetime.timezone.utc)
@@ -325,15 +262,14 @@ jobs:
           if config == "submission.stage2.yaml":
             # The entry runs as submitted, so nothing may be written into it.
             # tools/gateway.py keeps the cost and time limits instead.
-            asked = [mode, checklist, inventory, ledger, review, writes, draft, apps, sys.argv[14], str(float(rpm or 0))]
-            if asked != ["transcript", "verify", "on", "off", "off", "on", "on", "on", "off", "0.0"]:
-              sys.exit("::error::submission.stage2.yaml runs with its own defaults; leave the other settings as they are")
+            if off or float(rpm or 0):
+              sys.exit("::error::submission.stage2.yaml runs with its own defaults; leave parts_off empty and rate_rpm 0")
             if not 1 <= float(minutes) <= 170:
               sys.exit("::error::agent_minutes must be 1 to 170 with submission.stage2.yaml")
             io.open("../gateway.price", "w").write(price)
             sys.exit(0)
           # NVIDIA NIM rejects an output limit above about 8K tokens.
-          # GLM-5.3 Flash spent all 8192 output tokens on thinking (run 46);
+          # GLM-5.3 Flash spent all 8192 output tokens on thinking;
           # it gets the 16384 default. Other NIM models keep the 8K cap.
           maxout = 8192 if config.startswith("submission.nim") and "glm53" not in config else 0
           # Self-hosted Gemma (modal_gemma/ple_gemma.py) has a 98,304-token server
@@ -345,13 +281,11 @@ jobs:
           cmd = m.group(1).strip()
           cmd = re.sub(r"^env(?:\s+\S+=\S+)+\s+", "", cmd)
           s = s[:m.start(1)] + (
-              f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} "
-              f"PLE_STATE_MODE={mode} PLE_RATE_RPM={rpm} PLE_CHECKLIST={checklist} "
-              f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_INVENTORY={inventory} "
-              f"PLE_CONTEXT_WINDOW={ctxwin} PLE_LEDGER={ledger} PLE_REVIEW={review} "
-              f"PLE_WRITECHECK={writes} PLE_DRAFT={draft} PLE_APPS={apps} PLE_STAGES=on "
+              f"env PLE_MAX_STEPS={steps} PLE_AGENT_TIMEOUT_MINUTES={minutes} PLE_RATE_RPM={rpm} "
+              f"PLE_MAX_OUTPUT_TOKENS={maxout} PLE_CONTEXT_WINDOW={ctxwin} "
               f"PLE_MAX_COST_USD={cost:g} PLE_PRICE={price} "
-              f"PLE_REQUIRE_PAID={'on' if cost > 0 else 'off'} {cmd}"
+              f"PLE_REQUIRE_PAID={'on' if cost > 0 else 'off'} "
+              + "".join(f"{SWITCHES[p]}=off " for p in off) + cmd
           ) + s[m.end(1):]
           if "modal" in config:
             import os
@@ -366,7 +300,7 @@ jobs:
           echo "--- active submission.yaml ---"
           grep -E '^(name|model_api|serve):' submission.yaml
 
-      # Run 10 spent 16 minutes building a task image and then died at step 1
+      # A run once spent 16 minutes building a task image and then died at step 1
       # on HTTP 401, because the key the kit forwards is chosen by the
       # submission's provider, not by which secrets the workflow exports. One
       # tiny call here (max_tokens 1, a few cents per million) turns that into
@@ -385,7 +319,7 @@ jobs:
           # image build is the expensive way to learn it.
           MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|.*/||')
           echo "probing $MODEL"
-          # Run 45: a busy free endpoint answered 504 after 5 minutes and the old
+          # A busy free endpoint once answered 504 after 5 minutes and the old
           # check blamed the key. Now: 401/403 = key, 404/410 = model gone,
           # 429/5xx/timeout = endpoint busy, retried 3 times 30 s apart.
           for try in 1 2 3; do
@@ -484,9 +418,9 @@ jobs:
           source "$GITHUB_WORKSPACE/entry/.github/start_gateway.sh"
           # The grader reaches the judge through this machine, so it needs no
           # address lookup. Price: gemini-3.5-flash-lite (see above). Grading one
-          # run costs well under $0.50; stage grading repeats it up to 7 times.
+          # run costs well under $0.50.
           if [ "${{ inputs.judge }}" != "self-hosted-gemma" ]; then
-            start_gateway judge 0.30,0.03,2.50 "${{ inputs.grade_stages == 'on' && '2.00' || '0.50' }}" "$JUDGE_MODEL"
+            start_gateway judge 0.30,0.03,2.50 "0.50" "$JUDGE_MODEL"
           fi
           if [ "${{ inputs.config }}" = "submission.stage2.yaml" ]; then
             PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
@@ -499,11 +433,6 @@ jobs:
           if ! ls runs/*/results.json >/dev/null 2>&1; then
             echo "::error::no results.json - the task did not run"
             exit 1
-          fi
-          # Keep the score of the run itself apart from the grades of its stages.
-          if [ "${{ inputs.grade_stages }}" = "on" ]; then
-            ls -d runs/*/ > "$RUNNER_TEMP/main_runs.txt"
-            bash "$GITHUB_WORKSPACE/entry/.github/grade_stages.sh" "${{ matrix.task }}"
           fi
 
       # Numbers only. Task text, agent output and grader output stay out of the log.
@@ -523,10 +452,6 @@ jobs:
           task = os.environ["TASK"]
           out = {"task": task, "score": None, "kind": "no result"}
           paths = sorted(glob.glob("kit/runs/*/results.json"))
-          first = os.path.join(os.environ["RUNNER_TEMP"], "main_runs.txt")
-          if os.path.exists(first):
-              keep = {l.strip().rstrip("/") for l in open(first)}
-              paths = [p for p in paths if os.path.dirname(p)[len("kit/"):] in keep]
           for path in paths:
               try:
                   rows = json.load(open(path)).get("tasks") or []

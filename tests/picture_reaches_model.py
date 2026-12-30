@@ -78,6 +78,7 @@ class Session:
     return {"ok": True, "content_b64": base64.b64encode(data).decode(), "size": len(data), "truncated": False}
 
   async def write_file(self, path, data, append=False):
+    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)  # as docs/protocol.md says
     pathlib.Path(path).write_bytes(data if isinstance(data, bytes) else data.encode())
     return len(data)
 

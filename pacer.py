@@ -5,7 +5,7 @@ Dev only. Google AI Studio's free tier caps gemini-3.5-flash-lite at about
 conversation on every call, so a few calls on a long task cross the token cap,
 and Google answers 429 "You exceeded your current quota ... billing". Pi treats
 any error mentioning billing or quota as permanent, so runs 30 and 31 stopped
-after ~15 calls (seen in run 31's agent log).
+after ~15 calls.
 
 This relay sits between Pi and Google. It forwards each request unchanged,
 spaces requests to `rpm` a minute, and when Google says "retry in N s" it waits
@@ -57,7 +57,7 @@ def sse_state(head: list[tuple[str, str]], body: bytes) -> str:
 
   Runs 42, 44 and 47: Pi stopped on "Incomplete JSON segment at the end".
   The Google SDK throws that when the stream ends with text after the last
-  blank-line delimiter (@google/genai processStreamResponse). Run 47 showed
+  blank-line delimiter (@google/genai processStreamResponse). One run showed
   the cut-offs passing a whole-JSON check, so the usual case is a final event
   that is whole JSON but lacks its closing blank line: 'repairable'. A final
   event that is not whole JSON is 'cut' and the request is sent again.

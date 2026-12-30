@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The trial 6 fault, reproduced and avoided, with real Docker, Harbor's real
+# A real fault, reproduced and avoided, with real Docker, Harbor's real
 # network filter and a stand-in for the judge model. Free. Needs Docker.
 # Usage: bash tests/judge_filter.sh KIT_DIR HARBOR_FILTER_DIR
 set -u

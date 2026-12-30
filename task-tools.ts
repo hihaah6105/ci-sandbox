@@ -28,11 +28,12 @@ import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {registerChecklist} from './checklist.ts';
-import {registerInventory} from './inventory.ts';
-import {registerResume} from './resume.ts';
-import {registerRules} from './rules.ts';
-import {registerDraftNudge, registerWriteCheck} from './writecheck.ts';
+import {type Relay, shellQuote} from './extension/bridge.ts';
+import {registerInventory} from './extension/inventory.ts';
+import {registerResume} from './extension/resume.ts';
+import {registerStopCheck} from './extension/stop_check.ts';
+import {Task} from './extension/task.ts';
+import {registerDraftReminder, registerWriteCheck} from './extension/write_check.ts';
 
 const RELAY = process.env.TASK_RELAY_URL ?? "";
 const WORKDIR = process.env.TASK_WORKDIR ?? "/";
@@ -86,10 +87,6 @@ function relay(route: string, body: object): Promise<RelayResponse> {
 		req.on("error", reject);
 		req.end(data);
 	});
-}
-
-function quote(s: string): string {
-	return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -181,7 +178,7 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 				exec: async (command, cwd, { onData, signal, timeout }) => {
 					if (signal?.aborted) throw new Error("aborted");
 					const limit = execLimit(timeout, MAX_EXEC_SEC);
-					const run = relay("exec", { command: `cd ${quote(cwd)} || exit 1\n${command}`, timeout_sec: limit });
+					const run = relay("exec", { command: `cd ${shellQuote(cwd)} || exit 1\n${command}`, timeout_sec: limit });
 					// The relay cannot cancel an exec: an abort stops the wait, and the command runs on to its time limit.
 					const abort = new Promise<never>((_, reject) =>
 						signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
@@ -200,11 +197,11 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 		event.systemPromptOptions.cwd = WORKDIR;
 	});
 
-	// Dev ladder rung 1 (off unless PLE_CHECKLIST is self or verify).
-	registerInventory(pi, relay, WORKDIR);
-	registerRules(pi, relay);
-	registerChecklist(pi, relay, WORKDIR);
-	registerResume(pi);
-	registerWriteCheck(pi, relay, WORKDIR);
-	registerDraftNudge(pi, relay, WORKDIR);
+	// Our additions to the starter. The order matters: each adds to the prompt.
+	const task = new Task(relay as Relay, WORKDIR);
+	registerInventory(pi, task);
+	registerStopCheck(pi, task);
+	registerResume(pi, task.settings);
+	registerWriteCheck(pi, task);
+	registerDraftReminder(pi, task);
 }

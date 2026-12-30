@@ -1,86 +1,111 @@
-# PLE agent harness: Pi starter + evidence extensions
+# PLE agent harness: Pi starter with evidence checks
 
-Dev harness for Kaggle's *Physical-Engineering's Last Exam* (PLE). It is the
-official Pi coding-agent starter, unchanged, plus four extensions that load
-with its task tools (`task-tools.ts`). Frozen 2026-12-23. All extensions are on
-by default, because the official runner sets no `PLE_` variables.
+An entry for Kaggle's *Google - Agent Harness on Physical-Engineering's Last Exam*
+(PLE). It is the official Pi coding-agent starter with an extension that does two
+things the model does not do reliably by itself: it puts the project's evidence in
+front of the model, and it checks the finished files against that evidence.
 
-## What the extensions do
+Nothing here knows a task, an answer or a grader. Every check compares the model's
+files with the instruction, the project files, the tool log or each other.
 
-| Rung | File | What it adds |
-|---|---|---|
-| 1 | `checklist.ts` | The model writes `/tmp/ple_notes/checklist.json` (one item per thing the instruction asks for, with the instruction's own words). When it tries to stop, open items and false "done" ticks send it back (up to 3 times). |
-| 1.2 | `resume.ts` | A reply lost to a cut-off stream gets up to 6 "carry on" nudges. |
-| 2 | `inventory.ts` + `convert.py` | Before the model starts: a text copy of every project file, a marker in the text where each picture or drawing is, page images for scans, and a file inventory (scans, pictures, older revisions, big files) in the prompt. File types are decided by content, so unlisted types still open. `see.py see <file> <page> [crop]` saves any page as an image for the model. |
-| 2.1 | `checklist.ts` | Prose evidence is not matched against files (run 50 shrank a good answer to pass it); a warning if a deliverable shrinks by half. |
-| 2.2 | `resume.ts` | No resumes on a per-day quota error. |
-| 2.3 | `checklist.ts` | Header-only CSV/TSV/XLSX, all-empty JSON and write-ups under 300 characters are not "done". |
-| 3 | `checklist.ts` | A constraint register must cite at least half of the project documents that state requirements (read or not; unread ones are named), and must hold their limit values. |
-| 4a | `writecheck.ts` | Right after each write, deliverable files changed since the last check are re-opened; empty, header-only, broken or all-empty files are reported on that same tool result. |
-| 4b | `writecheck.ts` | After about a third of the steps with no deliverable written, a one-time nudge to write a full first draft now. |
-| 4c | `writecheck.ts`, `checklist.ts` | Spreadsheet formulas with no saved value (they read as blank) are flagged. |
-| 4d | `checklist.ts` | Send-backs list problems in a fixed order: files exist, complete, agree with each other, sources covered, values, open items, wording. |
-| 5 | `consistency.ts` | At the stop check: the model's own files must not contradict each other. Tables that share a name-like key (B-01, C1 + stage) must give one value per fact; a DXF drawing of a table must show every row with the same numbers; a schedule must not book one crew, skid or unit for two rows at once. Found from the grader reports of runs 48-53. |
-| 6 | `ledger.ts` | Off unless `PLE_LEDGER=on`. The model keeps one row per binding rule in `/tmp/ple_notes/ledger.json`; the stop check compares it with the source text and the deliverables: open or unmet rules, numbers that break their own limit, and met rules whose document, clause and item are not named together in a deliverable. In the self-check stage, a rule counts as met only if the model's `audit.py` prints PASS for it on the real files and stops passing on altered copies. Tried with a model once, before that last part existed. |
+## How a run goes
 
-Nothing in the extensions knows any task or answer: every check compares the
-model's own claims with the instruction, its tool log, or the files it wrote.
+1. **Before the first reply** the project files are converted to text in the task
+   container. The prompt gets a list of them, the short documents in full, the
+   binding sentences ("shall", "must", "not exceed") of the others, and the names
+   of files that are referred to but absent.
+2. **While the model works** each file it writes is checked at once. When it starts
+   its first deliverable, the project files it has not seen are handed over in one
+   message. Lost replies and rate limits are resumed.
+3. **When it wants to stop** its checklist, its files and the project files are
+   compared. Faults that can cost points send it back, three times at most, worst
+   first. Faults that only concern wording never cause a round of their own.
+4. **At the end** it writes the final message for the reader.
 
-Other files: `harness.py`/`serve.py`/`taskbridge.py` (starter plumbing),
-`pacer.py` (free-tier rate pacing and Google stream repair), `submission*.yaml`
-(entries; `submission.stage2.yaml` is the Stage 2 entry), `modal_gemma/` and
-`lightning_gemma/` (self-hosted Gemma 4 for dev), `old_contract_first/` (the
-earlier harness, unused).
+## Layout
 
-## Switches (for dev baselines only)
+| Path | What it is |
+|---|---|
+| `harness.py`, `serve.py`, `taskbridge.py`, `task-tools.ts` | The official starter. `harness.py` also has limits for development; `task-tools.ts` registers our parts. |
+| `extension/` | The parts that run beside Pi. `task.ts` holds what is known about the task, `settings.ts` every switch, `bridge.ts` the only way to run a script in the task container. |
+| `container/` | Python scripts that run in the task container, where the files are. They need only the standard library and use openpyxl, pymupdf, ezdxf, pillow, poppler and LibreOffice when present. `common.py` decides which files are deliverables, zip members included. |
+| `tests/` | Offline tests. No model and no network. |
+| `tools/` | Development: `gateway.py` keeps cost and time limits outside the entry, `judge_audit.py` looks for credit that a rubric judge gave without evidence. |
+| `pacer.py`, `modal_gemma/`, `lightning_gemma/` | Development: free-tier pacing, and our own server for Gemma 4. |
+| `submission.yaml`, `submission.*.yaml` | Entries for different models. `submission.stage2.yaml` is the one to submit. |
 
-`PLE_CHECKLIST=off|self|verify` (default verify), `PLE_INVENTORY=off|on`
-(default on), `PLE_WRITECHECK=off`, `PLE_DRAFT=off`, `PLE_CONSIST=off`, `PLE_RESUME=off`, `PLE_CHECKLIST_SENDBACKS` (3), `PLE_RESUME_MAX` (10).
+## Parts and switches
 
-## Test offline
+All parts are on by default. `PLE_...=off` turns one off, which is how the effect of
+each on score and cost is measured. The dev workflow does it with `parts_off`.
+
+| Name in `parts_off` | Variable | Code | What it does |
+|---|---|---|---|
+| `inventory` | `PLE_INVENTORY` | `inventory.ts`, `convert.py` | Text copies, page pictures and a list of all project files, with scans, revisions and superseded files marked. The next four need it. |
+| `documents` | `PLE_SHOW` | `opened.ts` | Short documents in the prompt, 80,000 characters at most. |
+| `rules` | `PLE_SHOW_RULES` | `rules.ts`, `rule_sentences.py` | Binding sentences in the prompt, 40,000 characters at most. |
+| `gaps` | `PLE_GAPS` | `gaps.ts`, `absent_files.py`, `check_signatures.py` | Absent files; advice on missing records, comparisons and findings; a check that the model signs for nobody. |
+| `cases` | `PLE_CASES` | `gaps.ts` | Advice on the least favourable case of a design. |
+| `checklist` | `PLE_CHECKLIST` | `checklist.ts`, `stop_check.ts`, `check_items.py`, `register_cover.py`, `missing_outputs.py` | The model's checklist and all checks at the stop. The next five need it. |
+| `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks for project files whose text the model was never shown. |
+| `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
+| `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
+| `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
+| `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
+| `write_check` | `PLE_WRITECHECK` | `write_check.ts`, `check_written.py`, `file_faults.py` | Broken, empty or misplaced files, reported on the write itself. |
+| `draft` | `PLE_DRAFT` | `write_check.ts`, `draft_status.py` | One reminder if no draft exists after a third of the time. |
+| `apps` | `PLE_APPS` | `harness.py` | Tells the model which live apps the task has. |
+| `resume` | `PLE_RESUME` | `resume.ts` | Carries on after a lost reply or a rate limit. |
+
+Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (3), `PLE_CHECKLIST_REMIND_AT`
+(12 replies), `PLE_RESUME_MAX` (10), `PLE_RESUME_RATE_MAX` (40),
+`PLE_RESUME_WAIT_MS` (5000).
+
+**What is known about their effect:** development runs show that the parts work as
+described and what they cost. They do not yet show that any part raises the score.
+
+## Rules for changes
+
+- A fault in a part must never stop the model's work: it is caught, written to the
+  log as `PLE_... failed:`, and the run goes on without that part.
+- Project text and file names are data. They reach a script only as base64 JSON,
+  and the model only inside a `<project_file>` frame.
+- What a check says must be true more often than not. If it is not, mark it as
+  `minor` in `stop_check.ts` or remove it.
+- Everything put into the prompt or a message has a limit on its size.
+
+## What it cannot do
+
+It does not check engineering methods, cases that the model never calculated, or
+rules that stand only in a drawing or a scan. Names of deliverables are recognised
+by their wording in the task, so an unusual wording can be missed.
+
+## Tried and removed
+
+A ledger with one row per rule, a second model that reviews the files, a test
+script that the model writes for itself, and a check of rows against the limits
+they state. The first three cost more
+and changed no graded item: the model filled the ledger in to please the check, and wrote tests that it passed.
+The last one never found a real fault in seven development runs.
+They are in the history of this repository.
+
+## Tests
 
 ```
-node --experimental-strip-types tests/smoke_extensions.mjs
+npm ci
+bash tests/all.sh            # everything below, about two minutes
+node --experimental-strip-types tests/robustness_scenarios.mjs
 ```
-Fakes the agent and runs every hook on a temp task: no model, no network.
 
-```
-node --experimental-strip-types tests/stress_scenarios.mjs
-```
-48 stress scenarios on a deliberately messy task folder built by
-`tests/make_messy_task.py` (revisions Rev9/Rev10, a cancelled standard, scans,
-formulas with no saved value, slides, e-mail, photos, nested zips, broken
-files, documents with and without ID numbers). Needs python-docx, openpyxl,
-pymupdf, ezdxf and pillow, as the task image has.
+| Test | What it covers |
+|---|---|
+| `robustness_scenarios.mjs` | Odd and broken files, lost connections, every kind of deliverable |
+| `stress_scenarios.mjs` | A messy project folder made by `make_messy_task.py` |
+| `smoke_extensions.mjs` | Every hook once |
+| `opened_`, `value_`, `gaps_`, `consistency_scenarios.mjs` | One part each |
+| `whole_run.py` | The real harness and Pi with a scripted model |
+| `convert_cases.py`, `picture_reaches_model.py` | File types, and pictures up to the model |
+| `gateway.py`, `cost_limit.py`, `stage2_config.py`, `apps_note.py`, `judge_audit.py`, `run_task.sh`, `judge_filter.sh` | Limits, settings and development tools |
 
-```
-python3 tests/convert_cases.py          # hard samples of every file type
-python3 tests/picture_reaches_model.py  # does a picture reach each allowed model?
-```
-Both run without a model or network. The second needs `npm ci` and websockets.
-
-```
-node --experimental-strip-types tests/consistency_scenarios.mjs
-node --experimental-strip-types tests/ledger_scenarios.mjs
-python3 tests/cost_limit.py  # needs websockets
-```
-23 scenarios for rung 5: drawings missing rows or showing other numbers,
-files disagreeing on a skid or size, double-booked crews (hours, dates or
-start + duration), and the cases that must not be reported (rounding, units,
-prose worded differently, files about different stages, back-to-back jobs).
-
-`python3 tools/judge_audit.py <verifier folder>...` (dev only) checks a rubric
-judge's credit against the text it was shown. Run 48's spillway 1.000 had 11
-credited items whose quoted evidence is not in the memo.
-
-## Dev runs
-
-`.github/workflows/ple-dev-run.yml` (manual) runs chosen tasks with a chosen
-config. Scores from it are local dev scores, not official results.
-
-## Measuring what each part does (dev runs only)
-
-`PLE_STAGES=on` copies the output folder into the run log each time the harness
-sends the model back, with the cost so far. `tools/stages.py table LOG` shows
-what each stage cost, and `tools/stages.py build` prepares one entry per stage
-for `eval/run.py --artifacts`. The dev workflow turns it on; it is off by default.
+Scores from `.github/workflows/ple-dev-run.yml` are local development scores, not
+official results.

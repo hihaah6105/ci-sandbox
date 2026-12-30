@@ -188,5 +188,5 @@ if SEEN:
 meter, url = start(max_cost=.5)
 s = solve(url)
 log = "\n".join(map(str, s.logs))
-check("the unchanged harness ends at the limit instead of retrying", len(SEEN) == 1 and "quota_stop" in log, (len(SEEN), log[-1500:]))
+check("the unchanged harness ends at the limit instead of retrying", len(SEEN) == 1 and "stopped" in log and "quota" in log, (len(SEEN), log[-1500:]))
 sys.exit(1 if fails else 0)

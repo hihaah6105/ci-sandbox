@@ -5,7 +5,7 @@ Usage: python3 tools/judge_audit.py <verifier dir> [<verifier dir> ...]
 For each rubric item the judge credited, checks whether its quoted evidence
 actually appears in the rendered deliverable text the judge saw (renderings/
 *.txt plus the final message). Suspect: a quote less than 80% present, or
-evidence that repeats the grading notes. In trial 6 the judge invented parts of
+evidence that repeats the grading notes. In one run the judge invented parts of
 its quotes and gave 1.0 to a memo worth about 0.35 on a careful reading. An item
 that is not suspect can still be wrong. The printout names items by number and
 never shows task or grader text. Reads only the grader's own outputs; never used

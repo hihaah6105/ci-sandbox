@@ -2,11 +2,11 @@
 # Runs one task with the kit and makes sure a grading fault does not cost the run.
 # Usage (from the kit folder): run_task.sh TASK AGENT_MINUTES MAX_COST
 #
-# Trial 3 finished in 3 minutes, but its grader containers could not look up the
+# One run finished in 3 minutes, but its grader containers could not look up the
 # judge's address, so four gradings failed over 1 h 46 min and gave no score.
 #   1. Before the agent starts, a container behind the grader's own network
 #      filter must get an answer from the judge (.github/judge_check.sh).
-#      Trial 6 passed an easier check, without the filter, and lost its grade.
+#      A run that passed an easier check, without the filter, lost its grade.
 #   2. If grading still fails, Docker is restarted and the saved files are graded
 #      again, once. The agent does not run again.
 # With PLE_REGRADE=on the agent never runs: the files in runs/ are graded again.

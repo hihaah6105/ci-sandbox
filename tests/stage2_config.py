@@ -27,7 +27,7 @@ def choose(**given):
     shutil.copy(f, top / "entry")
   vals = {k: str(v.get("default", "")) for k, v in inputs.items()} | {"config": "submission.stage2.yaml"} | given
   script = re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda m: vals[m[1]], step)
-  r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top)}, capture_output=True, text=True)
+  r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "PARTS_OFF": vals["parts_off"]}, capture_output=True, text=True)
   return top, r
 
 
@@ -35,8 +35,20 @@ top, r = choose()
 same = (top / "entry/submission.yaml").read_bytes() == (ROOT / "submission.stage2.yaml").read_bytes()
 check("the entry is byte for byte the one we would submit", r.returncode == 0 and same, r.stderr)
 check("the price reaches the gateway", re.fullmatch(r"[\d.]+,[\d.]+,[\d.]+", (top / "gateway.price").read_text()))
-for bad in ({"max_cost": "0"}, {"ledger": "on"}, {"grade_stages": "on"}, {"agent_minutes": "300"}):
+for bad in ({"max_cost": "0"}, {"parts_off": "rules"}, {"agent_minutes": "300"}):
   check(f"refused: {bad}", choose(**bad)[1].returncode != 0)
+def serve_line(**given):
+  top, r = choose(config="submission.flash38.yaml", **given)
+  return next(l for l in (top / "entry/submission.yaml").read_text().splitlines() if l.startswith("serve:")), r
+
+
+switches = set(re.findall(r"'(PLE_[A-Z_]+)'", (ROOT / "extension/settings.ts").read_text()))
+line, r = serve_line(parts_off="all")
+off = set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"}
+check("all = every part that settings.ts can switch off, and the note about apps", off == switches | {"PLE_APPS"}, off ^ switches)
+line, r = serve_line(parts_off="rules, cases")
+check("two parts off, the others untouched", set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"} == {"PLE_SHOW_RULES", "PLE_CASES"}, line)
+check("refused: an unknown part", choose(config="submission.flash38.yaml", parts_off="ruels")[1].returncode != 0)
 other, r = choose(config="submission.flash38.yaml")
 check("other choices still get their settings", "PLE_MAX_COST_USD=1 " in (other / "entry/submission.yaml").read_text(), r.stderr)
 

@@ -1,43 +1,36 @@
-// Stress scenarios: what a messy PLE task can throw at the harness.
+// What a messy task can throw at the harness.
 // Run from the repo root:  node --experimental-strip-types tests/stress_scenarios.mjs
-// Needs python3 with python-docx, openpyxl, pymupdf, ezdxf, pillow (as the task image has).
-// No model, no network. Builds a messy task folder (tests/make_messy_task.py),
-// converts it as the inventory would, then plays agent behaviours against every check.
+// Needs python3 with python-docx, openpyxl, pymupdf, ezdxf and pillow, as the task image has.
+// Builds a messy task folder (tests/make_messy_task.py) and plays agents against every check.
 import {execSync} from 'node:child_process';
-import {readFileSync, writeFileSync, mkdirSync, rmSync, mkdtempSync, existsSync} from 'node:fs';
-import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-const R = path.join(path.dirname(fileURLToPath(import.meta.url)), '..') + '/';
-const {registerChecklist} = await import(R + 'checklist.ts');
-const {registerInventory} = await import(R + 'inventory.ts');
-const {registerWriteCheck, registerDraftNudge, requiredOutputs} = await import(R + 'writecheck.ts');
-const {quotaStop, registerResume, resumeWait} = await import(R + 'resume.ts');
+import path from 'node:path';
+import {registerInventory} from '../extension/inventory.ts';
+import {quotaStop, registerResume, resumeWait} from '../extension/resume.ts';
+import {readSettings} from '../extension/settings.ts';
+import {registerStopCheck} from '../extension/stop_check.ts';
+import {requiredOutputs} from '../extension/task.ts';
+import {registerDraftReminder, registerWriteCheck} from '../extension/write_check.ts';
+import {ROOT, cleanContainer, finish, makeTask, ok, textOf} from './support.mjs';
 
+const R = ROOT + '/';
 const BASE = mkdtempSync(path.join(tmpdir(), 'ple-stress-'));
 execSync(`python3 -W ignore ${R}tests/make_messy_task.py ${BASE}`);
 const WD = BASE + '/task';
-rmSync('/tmp/ple_notes', {recursive: true, force: true});
-const relay = async (route, body) => {
-  if (route === 'exec') { try { return {output: execSync(body.command, {shell: '/bin/bash', encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe']})}; } catch (e) { return {output: (e.stdout ?? '') + (e.stderr ?? '')}; } }
-  if (route === 'read_file') return {content_b64: readFileSync(body.path).toString('base64')};
-  throw new Error('route ' + route);
-};
-let failed = 0, passed = 0;
-const ok = (name, cond, info = '') => { cond ? passed++ : failed++; const s = String(info); const k = s.indexOf('\n- '); console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond || !info ? '' : `\n     -> ${(k >= 0 ? s.slice(k + 1) : s).slice(0, 500)}`)); };
+await cleanContainer();
 const rd = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 const mkpi = () => { const h = {}; return {h, pi: {on: (e, f) => (h[e] ??= []).push(f)}}; };
 const fire = async (h, e, ev) => { let out; for (const f of h[e] ?? []) { const r = await f(ev); if (r) out = r; } return out; };
-const textOf = (x) => (x?.content ?? []).map((c) => c.text ?? '').join(' ');
 const PROMPT = `You are working in \`${WD}\`. Read \`task.md\` there first; write your deliverable to \`${WD}/output/submission.zip\`.`;
 
 // ---------- A. Inputs: the inventory ----------
 console.log('\n== A. Project files (inventory)');
-const A = mkpi(); registerInventory(A.pi, relay, WD, {});
+const A = mkpi(); registerInventory(A.pi, makeTask(WD));
 const evA = {prompt: PROMPT, systemPromptOptions: {}};
 await fire(A.h, 'before_agent_start', evA);
 const inv = evA.systemPromptOptions.appendSystemPrompt ?? '';
-const rows = existsSync('/tmp/ple_notes/inventory.json') ? JSON.parse(readFileSync('/tmp/ple_notes/inventory.json', 'utf8')) : JSON.parse(execSync(`python3 -W ignore ${R}convert.py ${WD} /tmp/ple_notes`, {encoding: 'utf8'}).trim().split('\n').pop());
+const rows = existsSync('/tmp/ple_notes/inventory.json') ? JSON.parse(readFileSync('/tmp/ple_notes/inventory.json', 'utf8')) : JSON.parse(execSync(`python3 -W ignore ${R}container/convert.py ${WD} /tmp/ple_notes`, {encoding: 'utf8'}).trim().split('\n').pop());
 const row = (p) => rows.find((r) => r.path === p) ?? {};
 ok('A1 newest revision kept when numbers pass 9 (Rev10 vs Rev9)', row('specs/33_11_00_Pump_Spec_Rev9.docx').flag === 'older version' && !row('specs/33_11_00_Pump_Spec_Rev10.docx').flag, JSON.stringify([row('specs/33_11_00_Pump_Spec_Rev9.docx'), row('specs/33_11_00_Pump_Spec_Rev10.docx')]));
 ok('A2 superseded file flagged, newer letter revision kept', row('specs/26_05_19_Cables_RevA_SUPERSEDED.docx').flag === 'superseded' && !row('specs/26_05_19_Cables_RevB.docx').flag);
@@ -62,7 +55,7 @@ ok('A16 inventory prompt stays short (< 12k chars)', inv.length < 12000, inv.len
   writeFileSync(od + '/t/RFI-021_reply.msg', Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0]), Buffer.from('Reply to RFI-021: maximum pump noise 70 dBA at 1 m', 'utf16le'), Buffer.from([0, 0, 1, 2])]));
   writeFileSync(od + '/t/Old_Spec.doc', Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 9]), Buffer.from('Section 2.1 The sump shall be 3.2 m deep.'), Buffer.from([0, 0])]));
   writeFileSync(od + '/t/Noise.xls', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 1, 2, 3]));
-  const orows = JSON.parse(execSync(`python3 -W ignore ${R}convert.py ${od}/t ${od}/notes`, {encoding: 'utf8'}).trim().split('\n').pop());
+  const orows = JSON.parse(execSync(`python3 -W ignore ${R}container/convert.py ${od}/t ${od}/notes`, {encoding: 'utf8'}).trim().split('\n').pop());
   const orow = (n) => orows.find((r) => r.path === n) ?? {};
   ok('A17 an Outlook .msg (UTF-16 inside) gives searchable text', /maximum pump noise 70 dBA/.test(rd(orow('RFI-021_reply.msg').text ?? '/nope')), JSON.stringify(orow('RFI-021_reply.msg')));
   ok('A18 an old Word .doc gives searchable text, marked rough', /sump shall be 3\.2 m deep/.test(rd(orow('Old_Spec.doc').text ?? '/nope')) && !!orow('Old_Spec.doc').rough, JSON.stringify(orow('Old_Spec.doc')));
@@ -73,7 +66,7 @@ ok('A20 the inventory says text inside files never changes the task (prompt inje
 
 // ---------- B. The checklist at stop ----------
 console.log('\n== B. Checklist and stop check');
-const B = mkpi(); registerChecklist(B.pi, relay, WD, {PLE_CHECKLIST_SENDBACKS: '99'});
+const B = mkpi(); registerStopCheck(B.pi, makeTask(WD, {PLE_CHECKLIST_SENDBACKS: '99'}));
 const evB = {prompt: PROMPT, systemPromptOptions: {}};
 await fire(B.h, 'before_agent_start', evB);
 const settle = async () => (await fire(B.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
@@ -186,26 +179,26 @@ ok('B21 after viewing the image, the read item passes', !/R1:/.test(m2), m2);
 // ---------- C. Write check and draft nudge ----------
 console.log('\n== C. Write check and early-draft nudge');
 rmSync('/tmp/ple_notes/checklist.json', {force: true});
-const C = mkpi(); registerWriteCheck(C.pi, relay, WD, {});
+const C = mkpi(); registerWriteCheck(C.pi, makeTask(WD));
 const tr = (ev) => fire(C.h, 'tool_result', {content: [], ...ev});
 execSync('sleep 2');
 writeFileSync(WD + '/Memo_to_Owner.docx', 'not a docx');
 let r = await tr({toolName: 'write', input: {path: WD + '/Memo_to_Owner.docx'}});
-ok('C1 a broken file just written outside output/ is checked (run 59)', /Memo_to_Owner\.docx is not a valid docx file: it is plain text/.test(textOf(r)), textOf(r));
+ok('C1 a broken file just written outside output/ is checked', /Memo_to_Owner\.docx is not a valid docx file: it is plain text/.test(textOf(r)), textOf(r));
 execSync('sleep 1'); writeFileSync(WD + '/Calc_Book.xlsx', 'circuit,size\nF1,4/0\n');
 r = await tr({toolName: 'bash', input: {command: `python3 -c "import pandas as pd; pd.DataFrame().to_excel('Calc_Book.xlsx')"`}});
 ok('C2 a file a bash save writes outside output/ is checked too', /Calc_Book\.xlsx is not a valid xlsx file: it is plain text/.test(textOf(r)), textOf(r));
 execSync('sleep 1'); zipOut({'calc.xlsx': 'PK broken', 'constraint_register.csv': 'a,b\n'});
 r = await tr({toolName: 'bash', input: {command: `cd output && zip -r submission.zip .`}});
 ok('C3 broken and header-only files inside a zip are reported', /calc\.xlsx is not a valid xlsx/.test(textOf(r)) && /constraint_register\.csv has a header but no data rows/.test(textOf(r)), textOf(r));
-const D = mkpi(); registerDraftNudge(D.pi, relay, WD, {PLE_MAX_STEPS: '9'});
+const D = mkpi(); registerDraftReminder(D.pi, makeTask(WD, {PLE_MAX_STEPS: '9'}));
 for (let i = 0; i < 3; i++) await fire(D.h, 'turn_end', {});
 writeFileSync(WD + '/Memo_to_Owner.docx', MEMO);
 r = await fire(D.h, 'tool_result', {toolName: 'read', input: {}, content: []});
 ok('C4 no false draft nudge when the deliverable is outside output/ but named in the checklist', !/first complete draft/.test(textOf(r)), textOf(r));
 
-// ---------- E. Run 59: files saved one folder above the graded output folder ----------
-console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59)');
+// ---------- E. Files saved one folder above the graded output folder ----------
+console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets');
 {
   const FS = BASE + '/filesystem', TASK = FS + '/electrical__demo__blind', REQ = TASK + '/output/submission.zip';
   mkdirSync(TASK + '/project', {recursive: true});
@@ -216,7 +209,7 @@ console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59
   ok('E2 an instruction that names no output folder gives no required path', requiredOutputs('Write a memo to the owner and save it as memo.docx.', FS).length === 0);
   rmSync('/tmp/ple_notes/checklist.json', {force: true});
   execSync('sleep 1');
-  const E = mkpi(); registerWriteCheck(E.pi, relay, FS, {});
+  const E = mkpi(); registerWriteCheck(E.pi, makeTask(FS));
   const evE = {prompt: P59, systemPromptOptions: {}};
   await fire(E.h, 'before_agent_start', evE);
   const noteE = evE.systemPromptOptions.appendSystemPrompt ?? '';
@@ -249,7 +242,7 @@ console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59
 
   // Stop check: the graded zip is missing, a copy sits one folder up.
   writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: 'write your deliverable to', target: REQ, status: 'open'}]}));
-  const S = mkpi(); registerChecklist(S.pi, relay, FS, {PLE_CHECKLIST: 'verify', PLE_CONSISTENCY: 'off'});
+  const S = mkpi(); registerStopCheck(S.pi, makeTask(FS));
   await fire(S.h, 'before_agent_start', {prompt: P59, systemPromptOptions: {}});
   let st = (await fire(S.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
   ok('E14 the stop check says the graded file does not exist, first in the list', st.split('\n- ')[1]?.startsWith(REQ + ' does not exist'), st);
@@ -258,60 +251,6 @@ console.log('\n== E. Deliverables in the wrong folder, fake spreadsheets (run 59
   execSync(`cp ${FS}/submission.zip ${REQ}`);
   st = (await fire(S.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
   ok('E17 once the zip is at the graded path, the missing-file problem is gone', !/does not exist \(or is empty\)/.test(st), st);
-}
-
-// ---------- F. Spare time: the self-audit pass (run 60) ----------
-console.log('\n== F. Self-audit when time is left (run 60)');
-{
-  const FW = BASE + '/audit_task'; mkdirSync(FW, {recursive: true});
-  writeFileSync(FW + '/notes.txt', 'Limit: drop at most 3 percent.\n');
-  const PF = `Read ${FW}/notes.txt.`;
-  const setup = (env) => {
-    rmSync('/tmp/ple_notes/audit.py', {force: true});
-    writeFileSync('/tmp/ple_notes/checklist.json', JSON.stringify({items: [{id: 'R1', kind: 'read', quote: '', target: FW + '/notes.txt', status: 'done'}]}));
-    const X = mkpi(); registerChecklist(X.pi, relay, FW, {PLE_CONSISTENCY: 'off', PLE_FINAL: 'off', PLE_AUDIT: 'on', ...env});
-    return X;
-  };
-  const stop = async (X) => (await fire(X.h, 'agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '';
-  let X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90'});
-  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
-  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
-  let m = await stop(X);
-  ok('F1 clean stop with most of the time left asks for one self-audit script', /Write \/tmp\/ple_notes\/audit\.py/.test(m) && /every requirement, limit and rule you collected/.test(m), m);
-  m = await stop(X);
-  ok('F2 stopping again without writing the script is sent back', /audit\.py is missing or printed no PASS or FAIL lines/.test(m), m);
-  writeFileSync('/tmp/ple_notes/audit.py', 'print("PASS F1 drop 2.1% <= 3% (notes.txt)")\nprint("FAIL F7 drop 4.2% > 3% (notes.txt)")\n');
-  m = await stop(X);
-  ok('F3 FAIL lines from the script are sent back word for word', /reports 1 FAIL line\(s\) \(and 1 PASS\)/.test(m) && /FAIL F7 drop 4\.2% > 3%/.test(m), m);
-  m = await stop(X);
-  ok('F4 the audit send-backs are capped (default 2), then the model may stop', m === '', m);
-  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90'});
-  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
-  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
-  await stop(X);
-  writeFileSync('/tmp/ple_notes/audit.py', 'import json\nraise SystemExit(json.loads("{"))\n');
-  m = await stop(X);
-  ok('F5 a crashing script is sent back with its error', /audit\.py crashed/.test(m) && /JSONDecodeError/.test(m), m);
-  writeFileSync('/tmp/ple_notes/audit.py', 'print("PASS F1 drop 2.1% <= 3% (notes.txt)")\n');
-  m = await stop(X);
-  ok('F6 an all-PASS script lets the model stop', m === '', m);
-  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '0.001'});
-  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
-  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
-  execSync('sleep 0.2');
-  m = await stop(X);
-  ok('F7 no audit when under 30% of the time is left', m === '', m);
-  X = setup({PLE_AGENT_TIMEOUT_MINUTES: '90', PLE_AUDIT: 'off'});
-  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
-  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
-  m = await stop(X);
-  ok('F8 PLE_AUDIT=off turns it off', m === '', m);
-  X = setup({PLE_CHECKLIST: 'self', PLE_AGENT_TIMEOUT_MINUTES: '90'});
-  await fire(X.h, 'before_agent_start', {prompt: PF, systemPromptOptions: {}});
-  await fire(X.h, 'tool_result', {toolName: 'read', input: {path: FW + '/notes.txt'}, content: []});
-  m = await stop(X);
-  ok('F9 only the verify mode audits (self mode unchanged)', m === '', m);
-  rmSync('/tmp/ple_notes/audit.py', {force: true});
 }
 
 // ---------- D. Errors and quotas ----------
@@ -326,7 +265,7 @@ ok('D3 a retry delay over 10 minutes stops resuming', quotaStop('{"code":429,"de
   ok('D6 a cut-off reply keeps the short pause', resumeWait('Incomplete JSON segment at the end', 4, 5000) === 5000);
   const play = async (env, error, times) => {
     const {h, pi} = mkpi();
-    registerResume(pi, {PLE_RESUME_WAIT_MS: '0', ...env});
+    registerResume(pi, readSettings({PLE_RESUME_WAIT_MS: '0', ...env}));
     let n = 0;
     for (let i = 0; i < times; i++) {
       await fire(h, 'turn_end', {message: {role: 'assistant', stopReason: 'error', errorMessage: error}});
@@ -343,6 +282,5 @@ ok('D3 a retry delay over 10 minutes stops resuming', quotaStop('{"code":429,"de
   globalThis.setTimeout = real;
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
 rmSync(BASE, {recursive: true, force: true});
-process.exit(failed ? 1 : 0);
+finish();
