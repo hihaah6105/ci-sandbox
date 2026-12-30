@@ -150,6 +150,24 @@ on:
         description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and submission.flash38.yaml). The judge is extra. 0 = no limit.'
         required: true
         default: '1.00'
+      flex:
+        description: 'submission.stage2.yaml only. on = ask for the half-price Flex tier first; a refused or slow call is sent again at the normal price.'
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
+      parallel:
+        description: 'How many tasks run at the same time. max_cost applies to each task, so the most a run can cost is max_cost times the number of tasks.'
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
       regrade_run:
         description: 'Grade the saved files of an earlier run again, without running the agent: the number after /actions/runs/ in its address. Use the same task and config. Empty = a normal run.'
         required: false
@@ -193,11 +211,11 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false          # one bad task must not cancel the others
-      # One at a time. Google AI Studio's 250K tokens-per-minute cap is per
+      # One at a time unless asked. Google AI Studio's 250K tokens-per-minute cap is per
       # Cloud *project*, not per key or per job, and a single task measured
       # 178K input tokens in 77 s (~139K TPM). Two jobs would sit over the cap
       # and spend the run retrying 429s.
-      max-parallel: 1
+      max-parallel: ${{ fromJson(inputs.parallel || '1') }}
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Free disk space
@@ -298,8 +316,8 @@ jobs:
             sys.exit("::error::write_check, draft_nudge and apps_note must be on or off")
           price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
           if config in ("submission.flash38.yaml", "submission.stage2.yaml"):  # doubles on 1 Jan 2027
-            late = datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 31, tzinfo=datetime.timezone.utc)
-            price = "1.50,0.15,7.50" if late else "0.75,0.075,3.75"  # a day early, to be safe
+            late = datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 31, 20, tzinfo=datetime.timezone.utc)
+            price = "1.50,0.15,7.50" if late else "0.75,0.075,3.75"  # four hours early: a run can last past midnight
             if cost == 0:
               sys.exit("::error::Gemini 3.8 Flash needs a max_cost above 0")
           if not price:
@@ -471,7 +489,7 @@ jobs:
             start_gateway judge 0.30,0.03,2.50 "${{ inputs.grade_stages == 'on' && '2.00' || '0.50' }}" "$JUDGE_MODEL"
           fi
           if [ "${{ inputs.config }}" = "submission.stage2.yaml" ]; then
-            start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
+            PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
           fi
           bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "${{ inputs.max_cost }}"
           # The kit ends with a commit-readiness check that fails here because

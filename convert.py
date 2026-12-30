@@ -1347,7 +1347,9 @@ def main():
     if args[0] in ("see", "text"):
         if os.path.basename(__file__) == "see.py":
             OUT = here
-        elif not os.path.isdir(OUT):
+        elif args[0] == "text" or not os.path.isdir(OUT):
+            # A copy of the model's own memo among the project's text copies
+            # would make every value in it look sourced (replay of trials 5 to 7).
             OUT = tempfile.mkdtemp(prefix="ple_notes_")
     elif len(args) > 1:
         OUT = args[1]

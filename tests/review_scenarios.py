@@ -4,7 +4,7 @@ Real Pi, real extensions and real harness.solve; only the model is a stand-in
 (a small local server with scripted replies) and the "container" is this machine.
 Run from the repo root:  python3 tests/review_scenarios.py [path to pi]
 """
-import asyncio, base64, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time
+import re, asyncio, base64, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -154,7 +154,7 @@ logs = "\n".join(s.logs)
 ok("1 a good revision is kept", table == "Tag,Head ft\nP-1,5.0\nP-2,12.0\n" and '"kept": "revision"' in logs, logs[-1500:])
 ok("2 the final message is the solver's, not the reviewer's", s.final_message == "Revised message.", s.final_message)
 ok("3 the reviewer starts empty and cannot see the solver's notes", seen["reviewer"] and "SOLVER-CLAIM" not in "".join(seen["reviewer"]) and "First message." not in "".join(seen["reviewer"]), logs)
-ok("4 the reviewer gets the rule sentences found by code", "L1\\thard\\tspec.txt\\tThe head loss" in "".join(seen["reviewer"]) and "Paint colour" not in "".join(t for t in seen["reviewer"][1:2]), "".join(seen["reviewer"][1:2])[-1200:])
+ok("4 the reviewer gets the rule sentences found by code", "L1\\thard\\tspec.txt\\tThe head loss" in "".join(seen["reviewer"]) and not re.search(r"L\d+\\+t[^\\]*\\+t[^\\]*\\+t[^\\]*Paint colour", "".join(seen["reviewer"])), "".join(seen["reviewer"][1:2])[-1200:])
 r = "".join(seen["reviser"])
 ok("5 the solver continues its own session and gets the real finding", "First message." in r and "shall not exceed 15 ft" in r and "22.0" in r, r[-1500:])
 ok("6 an invented rule and an invented value are dropped", "bright green" not in r and "77.25" not in r and '"kept": 1' in logs, logs[-1500:])
@@ -200,7 +200,7 @@ harness.review.FIRST_SHARE = 0.0025  # 4.5 s of 30 minutes
 s, table, seen = play("Tag,Head ft\nP-1,5.0\nP-2,12.0\n", solver_extra=("sleep 60",))
 ok("13 a first pass cut off in the middle of a command is still reviewed and revised", "time share" in "\n".join(s.logs) and "12.0" in table and s.final_message == "Revised message.", (table, s.final_message, s.logs[-5:]))
 harness.review.ON = False
-os.environ["PLE_REVIEW"] = "off"
+os.environ["PLE_REVIEW"] = os.environ["PLE_SHOW_RULES"] = "off"
 s, table, seen = play("never")
 ok("14 switched off: one pass, no reviewer, no rule list", table == FIRST and not seen["reviewer"] and not (NOTES / "rule_lines.tsv").exists() and s.final_message == "First message.", s.logs[-3:])
 os.environ.update(PLE_AUDIT="on", PLE_CHECKLIST_SENDBACKS="1", PLE_LEDGER="off")
@@ -209,11 +209,11 @@ rows, files, tab = stages_of(s)
 ok("15 checklist, self-audit and final message are separate stages", [r["ran"] for r in tab][:3] == ["first work", "checklist", "self-audit"] and tab[-1]["ran"] == "final message", tab)
 # Stage 2: 6 hours and none of our variables. PLE_MAX_STEPS=4 stands for a run past its 160 steps.
 keep = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("PLE_")}
-os.environ["PLE_MAX_STEPS"] = "4"
+os.environ.update(PLE_MAX_STEPS="4", PLE_AUDIT="on")
 harness.stages.ON, limit, harness.MAX_COST = False, harness.MAX_COST, 0
 s, table, seen = play("never", hours=6)
 logs = "\n".join(s.logs)
-ok("15b with Stage 2 defaults a long run still gets its self-audit", table == FIRST and "PLE_AUDIT asked" in logs and '"left":1' in logs, logs[-900:])
+ok("15b under Stage 2 limits a long run still gets its self-audit when that is switched on", table == FIRST and "PLE_AUDIT asked" in logs and '"left":1' in logs, logs[-900:])
 ok("15c with Stage 2 defaults there is no ledger, reviewer, stage saving or cost limit", not any(w in logs for w in ("PLE_LEDGER", "PLE_RULES", "review:", "PLE_STAGE", "agent cost")) and not seen["reviewer"], logs[-900:])
 os.environ.pop("PLE_MAX_STEPS")
 os.environ.update(keep)

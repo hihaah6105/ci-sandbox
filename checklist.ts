@@ -22,8 +22,10 @@ import {COLUMNS_NOTE, columnsOn} from './columns.ts';
 import {readFileSync} from 'node:fs';
 import {addLine, load, loadLines, save} from './state.ts';
 import type {Row} from './inventory.ts';
-import {SKIPPED, notRuledOut, openedText, unopened} from './opened.ts';
+import {type Prints, SKIPPED, Seen, notRuledOut, openedText, unopened} from './opened.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+import {OwnFailures, limitProblems, limitsOn} from './limits.ts';
+import {Numbers, valueProblems} from './trace.ts';
 import {type Named, namedOutputs, requiredOutputs} from './writecheck.ts';
 
 export type Mode = 'off' | 'self' | 'verify';
@@ -131,6 +133,9 @@ export function quoteProblems(items: Item[], instruction: string): string[] {
 	}
 	return out;
 }
+
+/** Faults in the checklist, not in the work. Sent only along with a real problem. */
+const BOOKKEEPING = /has no quote from|quote is not in the instruction|has no id|id is used twice|kind must be one of|status must be one of|cannot_do needs a real reason|: was removed\. Put it back/;
 
 const ASK =
 	/\b(must|shall|should|required?|provide|calculate|compute|determine|report|include|deliver|submit|prepare|state|list|estimate|check|verify|size|select|recommend)\b/i;
@@ -593,10 +598,21 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	});
 
 	let drafted = false;
+	let sourcesChecked = false;
+	const numbers = new Numbers();
+	const ownFailures = new OwnFailures();
 	pi.on('tool_result', async (event) => {
 		const input = event.input ?? {};
 		const wrote = event.toolName === 'read' ? '' : typeof input.path === 'string' ? input.path : typeof input.command === 'string' ? input.command : '';
 		if (!drafted && !wrote.includes(NOTES_DIR)) drafted = [...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...(named?.bare ?? [])].some((f) => wrote.includes(f.split('/').pop() ?? f));
+		numbers.input(typeof input.command === 'string' ? input.command : typeof input.content === 'string' ? input.content : JSON.stringify(input.edits ?? input.newText ?? ''));
+		const shownText = (event.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('\n');
+		numbers.output(shownText);
+		if (event.toolName === 'bash' && typeof input.command === 'string') ownFailures.add(input.command, shownText);
+		if (openedOn && shownText && !event.isError) {
+			seenNow()?.add(shownText);
+			if (env.PLE_REVIEW === 'on') addLine(env as any, 'seen.jsonl', shownText);  // for the revision's own process
+		}
 		if (event.toolName === 'read' && typeof input.path === 'string') opened(input.path);
 		if (event.toolName === 'bash' && typeof input.command === 'string') opened(input.command);
 		// The first valid checklist is frozen: later versions may add items, not drop them.
@@ -613,13 +629,22 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	});
 
 	// Every project file is opened or ruled out (opened.ts).
+	let seen: Seen | undefined;
+	const seenNow = (): Seen | undefined => {
+		const prints = seen ? undefined : load<Prints>(env as any, 'prints.json');
+		if (prints) {
+			seen = new Seen(prints, load<string[]>(env as any, 'shown.json') ?? []);
+			for (const text of loadLines(env as any, 'seen.jsonl')) seen.add(text);
+		}
+		return seen;
+	};
 	const openedOn = (env.PLE_OPENED || 'on') === 'on';
 	let openedAsks = 0;
 	const neverOpened = async (): Promise<string[]> => {
 		const rows = openedOn ? load<Row[]>(env as any, 'inventory.json') : undefined;
 		if (!Array.isArray(rows)) return [];
-		let rest = unopened(rows, log);
-		if (rest.length) rest = notRuledOut(rest, await exec(`cat ${SKIPPED} 2>/dev/null`).catch(() => ''));
+		let rest = unopened(rows, log, seenNow());
+		if (rest.length) rest = notRuledOut(rest, await exec(`cat ${SKIPPED} 2>/dev/null`).catch(() => ''), seenNow());
 		openedAsks += 1;
 		console.error(`PLE_OPENED ${JSON.stringify({ask: openedAsks, files: rows.length, unopened: rest.length})}`);
 		return rest.length ? [openedText(rest)] : [];
@@ -644,6 +669,11 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	const verifyItems = async (items: Item[]): Promise<string[]> => {
 		const out: string[] = [];
 		const files: Item[] = [];
+		// Documents already in the prompt (opened.ts) count as read.
+		for (const f of load<string[]>(env as any, 'shown.json') ?? []) {
+			const copy = `${NOTES_DIR}/text/${f}.txt`;
+			if (!log.includes(copy)) log.push(copy);
+		}
 		for (const it of items) {
 			if (it.status === 'cannot_do') {
 				if ((it.evidence ?? '').trim().length < 15) out.push(`${it.id}: cannot_do needs a real reason in evidence.`);
@@ -723,7 +753,9 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	// requirement it collected, printing PASS or FAIL per check. The harness runs
 	// that script at each later stop and sends FAIL lines back. Nothing here
 	// knows a task, a requirement or a value.
-	const auditOn = mode === 'verify' && (env.PLE_AUDIT || 'on') === 'on';
+	// Off by default since trial 7: in trials 5 to 7 it cost $0.10 to $0.15 a run
+	// and changed no graded item. The model writes the test it then passes.
+	const auditOn = mode === 'verify' && (env.PLE_AUDIT || 'off') === 'on';
 	const auditRounds = Number(env.PLE_AUDIT_ROUNDS ?? 2);
 	const auditMinutes = Number(env.PLE_AGENT_TIMEOUT_MINUTES || 0);
 	const auditMaxSteps = Number(env.PLE_MAX_STEPS || 160);
@@ -814,7 +846,6 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 				for (const id of frozen.keys()) if (!ids.has(id)) checks.push(`${id}: was removed. Put it back, or mark it cannot_do with the reason.`);
 			}
 			if (sendbacks === 0) {
-				checks.push(...(await neverOpened()));
 				const miss = uncovered(items, instruction);
 				if (miss.length) checks.push(`These parts of the instruction ask for something but no item quotes them. Add items for any that are real work:\n  - ${miss.join('\n  - ')}`);
 			}
@@ -829,9 +860,26 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			if (mode === 'verify') problems.push(...checks);
 			else report.problems = [...problems, ...checks.map((c) => `[logged only] ${c}`)];
 		}
+		// Once, at the first stop, with or without a valid checklist.
+		if (!sourcesChecked) {
+			sourcesChecked = true;
+			const found = await neverOpened();
+			const traceOn = (env.PLE_TRACE || 'on') === 'on';
+			if (traceOn || limitsOn(env as any)) {
+				const made = [...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...(named?.bare ?? []), ...(parsed.items ?? []).filter((it) => it.kind === 'write').map((it) => (it.target ?? '').split('::')[0].trim())]
+					.filter((f) => /\.(docx|pdf|md|txt|html|xlsx|csv|pptx)$/i.test(f))
+					.map((f) => (f.startsWith('/') ? f : `${workdir.replace(/\/+$/, '')}/${f}`));
+				const files = [...new Set(made)].slice(0, 12);
+				if (limitsOn(env as any)) found.push(...(await limitProblems(relay, files, ownFailures)));
+				if (traceOn) found.push(...(await valueProblems(relay, files, numbers)));
+			}
+			problems.push(...(mode === 'verify' ? found : found.map((c) => `[logged only] ${c}`)));
+		}
 		console.error(`PLE_CHECKLIST report ${JSON.stringify(report)}`);
 		const blocking = mode === 'verify' ? problems : problems.filter((p) => !p.startsWith('[logged only]'));
-		if (blocking.length === 0) return audit();
+		// The wording of the checklist itself is not worth another round: a send-back
+		// cost $0.16 to $0.26 in trials 6 and 7 and changed no graded item.
+		if (blocking.every((p) => BOOKKEEPING.test(p))) return audit();
 		// First paid trial: all send-backs were used in under 4 minutes, so the
 		// audit never ran with 96% of the time left. It now runs either way.
 		if (sendbacks >= maxSendbacks) return audit(blocking.length);
@@ -852,13 +900,14 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			['2 files are complete', /no data rows|under 300|not valid|placeholder|shrank|empty or zero|formula cell|not changed after/i],
 			['3 files agree with each other', /disagree on|draws only|not in that row|books the same/i],
 			...(ledgerOn(env) ? [['rules are met and cited', /^Ledger( values)?:/] as [string, RegExp]] : []),
-			['4 sources are covered', /never opened|not opened|cites only|project documents|limits they state/i],
-			['5 values are in the files', /evidence|was not found in/i],
+			['4 sources are covered', /never opened|never shown|not opened|cites only|project documents|limits they state/i],
+			['5 values are in the files', /^Value source|evidence|was not found in/i],
 			['6 open items are done', /still open|was removed/i],
 		];
 		const step = (p: string) => {
 			// A ledger line quotes documents, so its wording must not pick its step.
 			if (p.startsWith('Ledger')) return STEPS.findIndex(([name]) => name === 'rules are met and cited');
+			if (p.startsWith('Limit check')) return STEPS.findIndex(([name]) => name.startsWith('3 files agree'));
 			const i = STEPS.findIndex(([, re]) => re.test(p));
 			return i < 0 ? STEPS.length : i;
 		};

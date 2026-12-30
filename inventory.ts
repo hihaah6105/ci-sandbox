@@ -17,6 +17,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Relay} from './checklist.ts';
 import {load, save} from './state.ts';
+import {showDocuments} from './opened.ts';
+import {CASES, limitsOn} from './limits.ts';
+import {showRules} from './rules.ts';
 
 export interface Row {
 	path: string;
@@ -129,6 +132,9 @@ export function registerInventory(pi: ExtensionAPI, relay: Relay, workdir: strin
 				section = inventoryText(rows, workdir, sees);
 				const kinds: Record<string, number> = {};
 				for (const row of rows) kinds[row.kind ?? '?'] = (kinds[row.kind ?? '?'] ?? 0) + 1;
+				section += await showDocuments(relay, rows, env);
+				section += await showRules(relay, env, load<string[]>(env, 'shown.json') ?? []);
+				if (limitsOn(env)) section += CASES;
 				console.error(`PLE_INVENTORY ${JSON.stringify({files: rows.length, kinds, prompt_chars: section.length, model_sees_images: sees})}`);
 			} catch (err) {
 				console.error(`PLE_INVENTORY failed: ${String(err).slice(0, 300)}`);

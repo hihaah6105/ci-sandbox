@@ -2,7 +2,7 @@
 
 Usage: python3 tests/gateway.py    (after npm ci). No model, no outside network.
 """
-import asyncio, http.server, json, os, pathlib, sys, tempfile, threading, urllib.error, urllib.request
+import asyncio, http.server, json, os, pathlib, sys, tempfile, threading, time, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "tools")]
@@ -30,12 +30,16 @@ class Google(http.server.BaseHTTPRequestHandler):
     body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
     SEEN.append((self.path, dict(self.headers), body))
     do = PLAN.pop(0) if PLAN else 200
+    if do == "slow":
+      time.sleep(1.5); return
     if isinstance(do, tuple):
       self.send_response(do[0]); self.end_headers(); self.wfile.write(do[1]); return
     self.send_response(200)
     if "openai" in self.path:
       self.end_headers()
       self.wfile.write(json.dumps({"choices": [{"message": {"content": "OK"}}], "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 30}}).encode()); return
+    if do == "flex":
+      self.send_header("x-gemini-service-tier", "flex")
     self.send_header("Content-Type", "text/event-stream"); self.end_headers()
     ev = lambda text, **k: ("data: " + json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, **k.pop("c", {})}], **k}) + "\r\n\r\n").encode()
     self.wfile.write(ev("do", usageMetadata={"promptTokenCount": 1_000_000}))
@@ -48,8 +52,8 @@ google = gateway.serve("127.0.0.1", 0, Google)
 threading.Thread(target=google.serve_forever, daemon=True).start()
 
 
-def start(max_cost=100.0, minutes=0.0, judge=False):
-  meter = gateway.Meter([.75, .075, 3.75], max_cost, minutes)
+def start(max_cost=100.0, minutes=0.0, judge=False, flex=False):
+  meter = gateway.Meter([.75, .075, 3.75], max_cost, minutes, flex)
   s = gateway.serve("127.0.0.1", 0, gateway.handler(M, meter, KEY, REAL, f"http://127.0.0.1:{google.server_port}", pause=0.01, judge=judge))
   threading.Thread(target=s.serve_forever, daemon=True).start()
   SEEN.clear(); PLAN.clear()
@@ -112,6 +116,26 @@ check("the judge's requests go through unchanged, and it serves chat only", code
 
 # The real harness and Pi, with the entry's Stage 2 defaults.
 import harness
+
+
+tier = lambda: [b.get("service_tier") for _, _, b in SEEN]
+meter, url = start(flex=True)
+PLAN[:] = ["flex"]
+post(url + PATH, ASK)
+check("Flex: asked for, and half price when the reply says so", tier() == ["flex"] and abs(meter.cost - COST / 2) < 1e-9 and meter.on_flex == 1, (tier(), meter.cost))
+post(url + PATH, ASK)
+check("Flex: full price when the reply does not say so", abs(meter.cost - COST * 1.5) < 1e-9, meter.cost)
+SEEN.clear(); PLAN[:] = [(503, b"{}"), 200]
+code, said = post(url + PATH, ASK)
+check("Flex: a refused call goes to the standard tier at once", code == 200 and b"ne" in said and tier() == ["flex", None], tier())
+SEEN.clear(); PLAN[:] = ["slow", 200]; gateway.FLEX_WAIT = 0.5
+code, said = post(url + PATH, ASK)
+check("Flex: a call that waits too long does too, and the first is still counted", code == 200 and tier() == ["flex", None] and meter.unknown == 1, (tier(), meter.unknown))
+PLAN[:] = [(400, b"{}"), 200]
+post(url + PATH, ASK); SEEN.clear(); post(url + PATH, ASK)
+check("Flex: after three such calls the rest are standard", tier() == [None], tier())
+meter, url = start(); post(url + PATH, ASK)
+check("Flex is off unless asked for", tier() == [None])
 
 
 class Session:

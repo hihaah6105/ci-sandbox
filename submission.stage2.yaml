@@ -1,16 +1,19 @@
 # Stage 2 entry: the Pi starter plus our extensions. Copy it over submission.yaml
 # in the submitted commit. The evaluator sets no PLE_ variables, so the defaults apply:
-#   on:  file inventory with text copies and pictures, checklist and send-backs,
-#        write check, draft reminder, consistency check, self-audit, clean final
-#        message, resume after cut-offs, note about the task's apps
-#   off: rule ledger, rule finder, separate reviewer (no sign yet that they help),
-#        cost limit, pacing, stage saving
+#   on:  file inventory with text copies and pictures; short documents and binding
+#        sentences in the prompt; every file shown or ruled out; checklist and
+#        send-backs for faults in the files; value sources; stated limits; write check; draft
+#        reminder; consistency check; clean final message; resume after cut-offs;
+#        note about the task's apps
+#   off: self-audit (cost $0.10 to $0.15 a run in trials 5 to 7 and changed no graded
+#        item), rule ledger, rule finder's ledger check, separate reviewer (no sign
+#        yet that they help), cost limit, pacing, stage saving
 # Official limits (kit/README.md, docs/protocol.md, 26 Dec 2026): about 6 hours a
 # task, 600 s a command, 2 CPUs, 4 GB memory, 1 GB each of /tmp and $HOME, no
 # network but the model. There is no dollar limit, and cost counts in the ranking.
 # model_api must be one of the twelve google-cloud models in docs/models.md, and
 # artifacts/ must come from the same model. Gemini 3.8 Flash is the current
-# preference, not a tested choice: no run has used it with this harness.
+# preference; only one task has been run with it (trials 6 and 7).
 name: pi-evidence-harness
 model_api: google-cloud/gemini-3.8-flash
 install: >-

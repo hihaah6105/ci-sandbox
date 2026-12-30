@@ -8,12 +8,14 @@ ev = [('"The pump delivers 40 gpm at the design point"', 0),                    
       ('The memo says "delivers 40 gpm ... the 45 gpm the permit allows".', 0),     # real, shortened
       ('"The pump delivers 40 gpm at the design point, so a second pump is needed"', 1),  # half invented
       ('"the owner requires a second pump before any flow above 40 gpm is allowed"', 1),  # the notes
-      ("", 1), ("The memo gives the design point: the pump delivers 40 gpm, below the 45 gpm the permit allows.", 0)]
+      ("The memo keeps the pump at 40 gpm with a margin of 12.5%", 1),              # an invented number
+      ("", 1), ("The memo gives the design point: the pump delivers 40 gpm, below the 45 gpm the permit allows.", 0),
+      ('"The pump delivers 40 gpm at the design point". The memo also orders a standby generator with automatic transfer for the site.', 1)]  # one invented sentence
 (d / "grade.json").write_text(json.dumps({"judge_model": "m", "score": 1.0, "grades": [
     {"index": i, "weight": 1, "credited_fraction": 1, "criterion": NOTES, "evidence": e} for i, (e, _) in enumerate(ev)]}))
 out = subprocess.run([sys.executable, ROOT / "tools/judge_audit.py", d], capture_output=True, text=True).stdout
 got = [int(f"suspect item ({i}," in out) for i in range(len(ev))]
-good = got == [s for _, s in ev] and "second pump" not in out and "<= 0.500" in out
+good = got == [s for _, s in ev] and "second pump" not in out and "<= 0.375" in out
 old = json.loads((d / "grade.json").read_text()); del old["score"]
 (d / "grade.json").write_text(json.dumps(old))
 out2 = subprocess.run([sys.executable, ROOT / "tools/judge_audit.py", d], capture_output=True, text=True).stdout

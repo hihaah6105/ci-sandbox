@@ -35,6 +35,7 @@ def audit(vdir):
     if fm:
         texts.append(open(fm[0], errors="ignore").read())
     seen = norm(" ".join(texts))
+    plain = " ".join(texts).replace(",", "")
     credited = [x for x in g.get("grades", []) if (x.get("credited_fraction") or x.get("score") or 0) > 0]
     rubric = {x.get("index"): norm(" ".join(str(x.get(k) or "") for k in ("criterion", "title", "description", "requirement", "text", "name"))) for x in g.get("grades", [])}
     suspect = []
@@ -43,11 +44,20 @@ def audit(vdir):
         quotes = [q for q in re.findall(r"[\"\u201c']([^\"\u201d]{12,}?)[\"\u201d'](?=[\s.,;:)]|$)", ev)]
         parts = quotes or [ev]
         worst = min((share(q, seen) for q in parts), default=0.0)
+        # Evidence is checked sentence by sentence: one invented sentence among real quotes counts.
+        said = [s for s in re.split(r"(?<=[.;!?])[\"\u201d']?\s+", ev) if len(norm(s).split()) >= 7]
+        bare = min((share(s, seen) for s in said), default=1.0) if quotes else 1.0
         why = []
         if not ev.strip():
             why.append("no evidence given")
-        elif worst < (0.8 if quotes else 0.3):
+        elif worst < (0.8 if quotes else 0.35):
             why.append("%d%% of %s is in the files" % (round(100 * worst), "a quote" if quotes else "the evidence"))
+        elif bare < 0.2:
+            why.append("%d%% of a sentence is in the files" % round(100 * bare))
+        nums = {n.rstrip(".").replace(",", "") for n in re.findall(r"\d[\d,]*\.?\d*", ev)}
+        missing = [n for n in nums if len(n) > 1 and not re.search(r"(?<![\d.])%s(?!\d)" % re.escape(n), plain)]
+        if missing:
+            why.append("%d number(s) in the evidence are not in the files" % len(missing))
         if any(len(norm(q).split()) >= 8 and share(q, rubric.get(x.get("index"), "")) >= 0.6 for q in parts):
             why.append("repeats the grading notes")
         if why:

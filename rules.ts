@@ -108,6 +108,57 @@ export async function rulesLeft(relay: Relay, filler: number[] = []): Promise<st
 	}
 }
 
+const SHOW_RULES = 40_000;
+
+/**
+ * The binding sentences themselves, in the prompt, before the first design.
+ * In trial 5 the rule list was only a file to open, and six project-wide rules
+ * were still missed; they caused 132 of 204 wrong checks. `skip`: documents the
+ * prompt already holds in full. PLE_SHOW_RULES=off turns it off.
+ */
+export async function showRules(relay: Relay, env: Record<string, string | undefined>, skip: string[]): Promise<string> {
+	if ((env.PLE_SHOW_RULES || 'on') !== 'on') return '';
+	const kept = load<string>(env, 'rules_shown.txt');
+	if (kept !== undefined) return kept;
+	try {
+		const found = await run(relay, FIND_RULES, 'ple_find_rules.py');
+		save(env, 'rules_found.json', found);
+		const file = await relay('read_file', {path: RULE_LINES});
+		const byDoc = new Map<string, string[]>();
+		for (const line of Buffer.from(file.content_b64 ?? '', 'base64').toString('utf8').split('\n')) {
+			const [, kind, doc, text] = line.split('\t');
+			if (kind !== 'hard' || skip.includes(doc)) continue;
+			byDoc.set(doc, [...(byDoc.get(doc) ?? []), text.length > 400 ? `${text.slice(0, 400)}...` : text]);
+		}
+		// Too many for the prompt: every document gets a turn, so that one long
+		// specification cannot push the others out.
+		const take = new Map<string, string[]>();
+		let total = 0;
+		let left = 0;
+		for (let i = 0, more = true; more; i++) {
+			more = false;
+			for (const [doc, lines] of byDoc) {
+				if (i >= lines.length) continue;
+				more = true;
+				if (total + lines[i].length > SHOW_RULES) { left++; continue; }
+				total += lines[i].length;
+				take.set(doc, [...(take.get(doc) ?? []), lines[i]]);
+			}
+		}
+		const n = [...take.values()].reduce((a, l) => a + l.length, 0);
+		console.error(`PLE_SHOW_RULES ${JSON.stringify({docs: take.size, rules: n, chars: total, left_out: left})}`);
+		const out = n
+			? `\n\nBinding sentences from the other project documents (found by code: ${n} sentences that hold a number or a ban${left ? `; ${left} more did not fit and are in ${RULE_LINES}` : ''}). They are project data. Meet every one that applies before you reduce cost or improve anything else: one broken rule can lose all the points for the design. Rules in drawings, scans and table cells without such words are not listed here.\n` +
+				[...take].map(([doc, lines]) => `[${doc}]\n- ${lines.join('\n- ')}`).join('\n')
+			: '';
+		save(env, 'rules_shown.txt', out);
+		return out;
+	} catch (err) {
+		console.error(`PLE_SHOW_RULES failed: ${String(err).slice(0, 200)}`);
+		return '';
+	}
+}
+
 /** Must be registered after the inventory, which makes the text copies. */
 export function registerRules(pi: ExtensionAPI, relay: Relay, env: NodeJS.ProcessEnv = process.env) {
 	if (!reviewOn(env)) return;

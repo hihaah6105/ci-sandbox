@@ -209,7 +209,7 @@ console.log('== F. "Met" needs a check that reads the files');
     const wd = task({'r.csv': CSV}, three);
     writeFileSync(NOTES + '/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: 'not in the brief at all, ever', target: 'output/r.csv', status: 'open'}]}));
     const h = {};
-    registerChecklist({on: (e, f) => (h[e] ??= []).push(f)}, relay, wd, {PLE_LEDGER: 'on', PLE_CHECKLIST_SENDBACKS: '1'});
+    registerChecklist({on: (e, f) => (h[e] ??= []).push(f)}, relay, wd, {PLE_LEDGER: 'on', PLE_AUDIT: 'on', PLE_CHECKLIST_SENDBACKS: '1'});
     const ev = {prompt: 'Write output/r.csv listing the velocity.', systemPromptOptions: {}};
     for (const f of h.before_agent_start) await f(ev);
     const stop = async () => { let r; for (const f of h.agent_before_settle) r = (await f({outcome: 'completed'})) ?? r; return r?.entries?.[0]?.content ?? ''; };

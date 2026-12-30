@@ -23,6 +23,12 @@ either limit every call gets a "per day limit" error, which our harness already
 treats as final. The call that crosses the limit is finished, so the bill can end
 a little above it.
 
+With --flex each agent call first asks for Google's Flex tier, which costs half and
+may wait minutes in a queue. A call that is refused, or has not started to answer in
+FLEX_WAIT seconds, is sent again at the standard tier; after FLEX_TRIES such calls
+the rest go standard, because changing tiers may lose the prompt cache. A reply is
+billed at the Flex price only if it says that Flex served it.
+
   UPSTREAM_KEY=... MODEL_PROXY_KEY=... python3 tools/gateway.py \
       --model gemini-3.8-flash --price 0.75,0.075,3.75 --max-cost 2.5 --minutes 90
 """
@@ -51,6 +57,8 @@ SERVER_TOOLS = {re.sub("_", "", n).lower() for n in (
 LEVELS = ("thinkingLevel", "thinking_level", "thinkingBudget", "thinking_budget")
 EFFORTS = ("reasoning_effort", "thinking", "reasoning", "extra_body")
 STOP = "PLE_GATEWAY {} reached. This works like a per day limit: do not retry."
+# Node gives up on a reply that has not started after 300 s, so stay below that.
+FLEX_WAIT, FLEX_TRIES, FLEX_PRICE = 240, 3, 0.5
 RETRY = (500, 502, 503, 504)
 
 
@@ -72,6 +80,13 @@ def with_thinking(body: dict) -> dict:
   if not any(thinking.get(k) is not None for k in LEVELS):
     body["generationConfig"] = {**config, key: {**thinking, "thinkingLevel": "HIGH"}}
   return body
+
+
+def served_flex(headers, raw: bytes) -> bool:
+  """True only if the reply says so, in a header or in its body."""
+  said = headers.get("x-gemini-service-tier") or ""
+  found = re.findall(rb'"service_?tier"\s*:\s*"([^"]*)"', raw, re.I)
+  return (said or (found[-1].decode("utf8", "replace") if found else "")).lower().endswith("flex")
 
 
 def usage_of(raw: bytes) -> tuple[int, int, int] | None:
@@ -113,10 +128,11 @@ def usage_of(raw: bytes) -> tuple[int, int, int] | None:
 class Meter:
   """Adds up the bill and says when to stop."""
 
-  def __init__(self, price, max_cost: float, minutes: float):
+  def __init__(self, price, max_cost: float, minutes: float, flex: bool = False):
     self.price, self.max_cost, self.seconds = price, max_cost, minutes * 60
     self.cost = 0.0
     self.calls = self.unknown = 0
+    self.flex, self.on_flex, self.flex_failed = flex, 0, 0
     self.tokens = [0, 0, 0]
     self.first = None
     self.free_tier = False
@@ -136,7 +152,14 @@ class Meter:
         return f"the time limit of {self.seconds / 60:g} minutes"
       return ""
 
-  def add(self, used, sent: int, got: int) -> None:
+  def flex_fail(self, why: str) -> None:
+    with self.lock:
+      self.flex_failed += 1
+      if self.flex_failed >= FLEX_TRIES:
+        self.flex = False
+      print(f"PLE_GATEWAY flex call sent again as standard: {why}", flush=True)
+
+  def add(self, used, sent: int, got: int, flex: bool = False) -> None:
     with self.lock:
       self.calls += 1
       if used is None:  # cut before the bill arrived: guess high, never zero
@@ -144,11 +167,12 @@ class Meter:
         used = (sent // 3, 0, got // 3)
       for i in range(3):
         self.tokens[i] += used[i]
-      self.cost += sum(n * p for n, p in zip(used, self.price)) / 1e6
+      self.on_flex += flex
+      self.cost += sum(n * p for n, p in zip(used, self.price)) / 1e6 * (FLEX_PRICE if flex else 1)
       print("PLE_GATEWAY " + json.dumps({
           "calls": self.calls, "cost": round(self.cost, 4), "fresh": self.tokens[0],
           "cached": self.tokens[1], "output": self.tokens[2],
-          "guessed": self.unknown}), flush=True)
+          "guessed": self.unknown, "flex": self.on_flex}), flush=True)
 
 
 def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str,
@@ -215,10 +239,31 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
         if data.get("stream"):  # without this a streamed reply shows no bill
           data["stream_options"] = {**(data.get("stream_options") or {}), "include_usage": True}
         target, auth = "/v1beta/openai/chat/completions", {"Authorization": "Bearer " + upstream_key}
-      self.forward(upstream + target, json.dumps(data).encode(), auth)
+      flex = None
+      if is_native and meter.flex:
+        flex = json.dumps({**data, "service_tier": "flex"}).encode()
+      self.forward(upstream + target, json.dumps(data).encode(), auth, flex)
 
-    def forward(self, url: str, body: bytes, auth: dict[str, str]):
-      for attempt in range(4):
+    def try_flex(self, url: str, body: bytes, auth: dict[str, str]):
+      """The open reply, or None: then the call goes to the standard tier."""
+      req = urllib.request.Request(url, body, {"Content-Type": "application/json", **auth})
+      try:
+        r = urllib.request.urlopen(req, timeout=FLEX_WAIT)
+      except urllib.error.HTTPError as e:
+        meter.flex_fail(f"HTTP {e.code}")
+      except OSError as e:
+        meter.flex_fail(type(e).__name__)
+        meter.add(None, len(body), 0, True)  # it may still be billed
+      else:
+        try:  # only the wait for the first piece is short
+          r.fp.raw._sock.settimeout(1800)
+        except AttributeError:
+          pass
+        return r
+
+    def forward(self, url: str, body: bytes, auth: dict[str, str], flex: bytes | None = None):
+      r = self.try_flex(url, flex, auth) if flex else None
+      for attempt in range(4 if r is None else 0):
         req = urllib.request.Request(url, body, {"Content-Type": "application/json", **auth})
         try:
           r = urllib.request.urlopen(req, timeout=1800)
@@ -252,7 +297,7 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       except Exception as e:  # noqa: BLE001  either side hung up; the bill still counts
         print(f"PLE_GATEWAY reply cut: {type(e).__name__}", flush=True)
       finally:
-        meter.add(usage_of(got), len(body), len(got))
+        meter.add(usage_of(got), len(body), len(got), served_flex(r.headers, got))
       if whole:  # no end mark after a cut, so the reader can tell
         self.wfile.write(b"0\r\n\r\n")
 
@@ -272,6 +317,7 @@ def main() -> None:
   ap.add_argument("--max-cost", type=float, required=True)
   ap.add_argument("--minutes", type=float, default=0, help="0 = no time limit")
   ap.add_argument("--judge", action="store_true", help="serve the judge: chat only, requests unchanged")
+  ap.add_argument("--flex", action="store_true", help="ask for the half-price Flex tier first")
   ap.add_argument("--host", default="0.0.0.0")  # containers reach it over Docker's bridge
   ap.add_argument("--port", type=int, default=4000)
   a = ap.parse_args()
@@ -281,7 +327,7 @@ def main() -> None:
   key, upstream_key = os.environ.get("MODEL_PROXY_KEY", ""), os.environ.get("UPSTREAM_KEY", "").strip()
   if len(key) < 20 or not upstream_key:
     sys.exit("MODEL_PROXY_KEY (20 characters or more) and UPSTREAM_KEY are needed")
-  meter = Meter(price, a.max_cost, a.minutes)
+  meter = Meter(price, a.max_cost, a.minutes, a.flex)
   print(f"PLE_GATEWAY serving {a.model} on port {a.port}, limit ${a.max_cost:g}", flush=True)
   serve(a.host, a.port, handler(a.model, meter, key, upstream_key, UPSTREAM, judge=a.judge)).serve_forever()
 
