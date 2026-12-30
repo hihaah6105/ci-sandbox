@@ -18,6 +18,7 @@ import {fileURLToPath} from 'node:url';
 import type {Relay} from './checklist.ts';
 import {load, save} from './state.ts';
 import {showDocuments} from './opened.ts';
+import {gapsText} from './gaps.ts';
 import {CASES, limitsOn} from './limits.ts';
 import {showRules} from './rules.ts';
 
@@ -135,6 +136,7 @@ export function registerInventory(pi: ExtensionAPI, relay: Relay, workdir: strin
 				section += await showDocuments(relay, rows, env);
 				section += await showRules(relay, env, load<string[]>(env, 'shown.json') ?? []);
 				if (limitsOn(env)) section += CASES;
+				section += await gapsText(relay, env, event.prompt);
 				console.error(`PLE_INVENTORY ${JSON.stringify({files: rows.length, kinds, prompt_chars: section.length, model_sees_images: sees})}`);
 			} catch (err) {
 				console.error(`PLE_INVENTORY failed: ${String(err).slice(0, 300)}`);

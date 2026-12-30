@@ -112,7 +112,20 @@ for t in targets:
             if why and line not in seen:
                 seen.add(line)
                 out.append({"file": t, "why": why, "row": line[:240]})
-print(json.dumps(out[:60]))
+# A failure the deliverable already reports needs no reminder.
+own, bad = json.loads(sys.argv[2]), re.compile(r"\b(fail|not met|does not|do not|exceed|inadequate|violat|overtop|unacceptable|non-?complian|not acceptable|insufficient)", re.I)
+prose = []
+for t in targets:
+    if os.path.isfile(t) and not t.lower().endswith((".csv", ".xlsx")):
+        try:
+            text = subprocess.run([sys.executable, "-W", "ignore", "/tmp/ple_convert.py", "text", t], capture_output=True, text=True, timeout=60).stdout
+            prose += [set(re.findall(r"[a-z]{4,}|\d+(?:\.\d+)?", s.lower())) for s in re.split(r"(?<=[.;!?])\s+|\n", text) if bad.search(s)]
+        except Exception:
+            pass
+def told(line):
+    w = set(re.findall(r"[a-z]{4,}|\d+(?:\.\d+)?", line.lower())) - {"fail", "fails", "failed", "case", "limit", "result"}
+    return bool(w) and any(len(w & p) >= 0.5 * len(w) for p in prose)
+print(json.dumps({"rows": out[:60], "told": [i for i, l in enumerate(own) if told(l)]}))
 `;
 
 const FAILED = /(^|[\s:|\[(>=,])(FAIL(S|ED)?|N\.?G\.?|NOT OK|NO GOOD|NOT MET|OVERTOP(S|PED|PING)?|INADEQUATE|VIOLAT(ED|ES|ION))\b/;
@@ -140,18 +153,21 @@ export class OwnFailures {
 
 export async function limitProblems(relay: Relay, targets: string[], own: OwnFailures): Promise<string[]> {
 	const out: string[] = [];
+	let fails = own.list();
 	let rows: {file: string; why: string; row: string}[] = [];
 	try {
 		if (targets.length) {
+			const lines = JSON.stringify(fails.map((f) => f.line)).replace(/'/g, "'\\''");
 			const script = Buffer.from(LIMITS).toString('base64');
 			const list = JSON.stringify(targets).replace(/'/g, "'\\''");
-			const r = await relay('exec', {command: `echo ${script} | base64 -d > /tmp/ple_limits.py && python3 /tmp/ple_limits.py '${list}'`, timeout_sec: 200});
-			rows = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '[]');
+			const r = await relay('exec', {command: `echo ${script} | base64 -d > /tmp/ple_limits.py && python3 /tmp/ple_limits.py '${list}' '${lines}'`, timeout_sec: 200});
+			const res = JSON.parse((r.output ?? '').trim().split('\n').pop() ?? '') as {rows: typeof rows; told: number[]};
+			rows = res.rows;
+			fails = fails.filter((_, i) => !res.told.includes(i));
 		}
 	} catch (err) {
 		console.error(`PLE_LIMITS failed: ${String(err).slice(0, 200)}`);
 	}
-	const fails = own.list();
 	const then = 'If one is about your final design, change the design and update every file that depends on it. If no design can meet it, state the failure, its size and the condition plainly in the deliverable. A rejected option or an existing condition may stay as it is, if the file says which it is:\n  - ';
 	if (rows.length) out.push(`Limit check: ${rows.length} row(s) in your files break their own limit. ${then}${rows.slice(0, 8).map((r) => `${r.file.split('/').pop()}: ${r.why}: "${r.row}"`).join('\n  - ')}`);
 	if (fails.length) out.push(`Limit check: the last run of your own scripts printed ${fails.length} failure line(s). ${then}${fails.slice(0, 8).map((f) => `${f.script}: "${f.line}"`).join('\n  - ')}`);

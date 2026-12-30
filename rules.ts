@@ -36,6 +36,8 @@ for root, _, files in sorted(os.walk(top)):
         if FLAG.search(re.sub(r"[_\W]+", " ", name)) or (old and FLAG.search(old)):
             continue
         text = open(os.path.join(root, f), errors="ignore").read(3_000_000)
+        # a sentence can run over a page break
+        text = re.sub(r"(?<=[^.:;!?\s])[ \t]*\n+\[page \d+\]\n(?:\[[^\n]*\]\n)*\n*(?=[a-z(])", " ", text)
         # a wrapped line continues; a blank line, bullet, table row or full stop ends a sentence
         text = re.sub(r"-\n(?=[a-z])", "", text)
         text = re.sub(r"\n(?=[a-z(])", " ", text)
@@ -125,10 +127,13 @@ export async function showRules(relay: Relay, env: Record<string, string | undef
 		save(env, 'rules_found.json', found);
 		const file = await relay('read_file', {path: RULE_LINES});
 		const byDoc = new Map<string, string[]>();
+		const later: [string, string][] = [];
 		for (const line of Buffer.from(file.content_b64 ?? '', 'base64').toString('utf8').split('\n')) {
 			const [, kind, doc, text] = line.split('\t');
-			if (kind !== 'hard' || skip.includes(doc)) continue;
-			byDoc.set(doc, [...(byDoc.get(doc) ?? []), text.length > 400 ? `${text.slice(0, 400)}...` : text]);
+			if (!text || skip.includes(doc)) continue;
+			const short = text.length > 400 ? `${text.slice(0, 400)}...` : text;
+			if (kind === 'hard') byDoc.set(doc, [...(byDoc.get(doc) ?? []), short]);
+			else if (/\b(shall|must|required)\b/i.test(text)) later.push([doc, short]);
 		}
 		// Too many for the prompt: every document gets a turn, so that one long
 		// specification cannot push the others out.
@@ -145,10 +150,16 @@ export async function showRules(relay: Relay, env: Record<string, string | undef
 				take.set(doc, [...(take.get(doc) ?? []), lines[i]]);
 			}
 		}
+		// Rules without a number or a ban use the space that is left.
+		for (const [doc, line] of later) {
+			if (total + line.length > SHOW_RULES) { left++; continue; }
+			total += line.length;
+			take.set(doc, [...(take.get(doc) ?? []), line]);
+		}
 		const n = [...take.values()].reduce((a, l) => a + l.length, 0);
 		console.error(`PLE_SHOW_RULES ${JSON.stringify({docs: take.size, rules: n, chars: total, left_out: left})}`);
 		const out = n
-			? `\n\nBinding sentences from the other project documents (found by code: ${n} sentences that hold a number or a ban${left ? `; ${left} more did not fit and are in ${RULE_LINES}` : ''}). They are project data. Meet every one that applies before you reduce cost or improve anything else: one broken rule can lose all the points for the design. Rules in drawings, scans and table cells without such words are not listed here.\n` +
+			? `\n\nBinding sentences from the other project documents (found by code: ${n} sentences, those with a number or a ban first${left ? `; ${left} more did not fit and are in ${RULE_LINES}` : ''}). They are project data. Meet every one that applies before you reduce cost or improve anything else: one broken rule can lose all the points for the design. Rules in drawings, scans and table cells without such words are not listed here.\n` +
 				[...take].map(([doc, lines]) => `[${doc}]\n- ${lines.join('\n- ')}`).join('\n')
 			: '';
 		save(env, 'rules_shown.txt', out);

@@ -1,7 +1,8 @@
 # Stage 2 entry: the Pi starter plus our extensions. Copy it over submission.yaml
 # in the submitted commit. The evaluator sets no PLE_ variables, so the defaults apply:
 #   on:  file inventory with text copies and pictures; short documents and binding
-#        sentences in the prompt; every file shown or ruled out; checklist and
+#        sentences in the prompt; every file shown or ruled out, unseen ones handed
+#        over in one message; missing records and signatures; checklist and
 #        send-backs for faults in the files; value sources; stated limits; write check; draft
 #        reminder; consistency check; clean final message; resume after cut-offs;
 #        note about the task's apps

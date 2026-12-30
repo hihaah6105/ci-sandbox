@@ -22,8 +22,9 @@ import {COLUMNS_NOTE, columnsOn} from './columns.ts';
 import {readFileSync} from 'node:fs';
 import {addLine, load, loadLines, save} from './state.ts';
 import type {Row} from './inventory.ts';
-import {type Prints, SKIPPED, Seen, notRuledOut, openedText, unopened} from './opened.ts';
+import {type Prints, SKIPPED, Seen, handOver, notRuledOut, openedText, unopened} from './opened.ts';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+import {gapsOn, signProblems} from './gaps.ts';
 import {OwnFailures, limitProblems, limitsOn} from './limits.ts';
 import {Numbers, valueProblems} from './trace.ts';
 import {type Named, namedOutputs, requiredOutputs} from './writecheck.ts';
@@ -134,8 +135,8 @@ export function quoteProblems(items: Item[], instruction: string): string[] {
 	return out;
 }
 
-/** Faults in the checklist, not in the work. Sent only along with a real problem. */
-const BOOKKEEPING = /has no quote from|quote is not in the instruction|has no id|id is used twice|kind must be one of|status must be one of|cannot_do needs a real reason|: was removed\. Put it back/;
+/** Faults in the checklist, and checks that were mostly wrong so far. Sent only along with a real problem. */
+const BOOKKEEPING = /has no quote from|quote is not in the instruction|has no id|id is used twice|kind must be one of|status must be one of|cannot_do needs a real reason|: was removed\. Put it back|^These parts of the instruction ask|target file (?!.*\.\w{2,5} does not exist).* does not exist|^Value source: |the last run of your own scripts/;
 
 const ASK =
 	/\b(must|shall|should|required?|provide|calculate|compute|determine|report|include|deliver|submit|prepare|state|list|estimate|check|verify|size|select|recommend)\b/i;
@@ -598,6 +599,12 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	});
 
 	let drafted = false;
+	let ownNames: Set<string> | undefined;
+	const projectNames = (): Set<string> => {
+		const rows = ownNames ? undefined : load<Row[]>(env as any, 'inventory.json');
+		if (Array.isArray(rows)) ownNames = new Set(rows.map((r) => r.path.split('/').pop()!.toLowerCase()));
+		return ownNames ?? new Set();
+	};
 	let sourcesChecked = false;
 	const numbers = new Numbers();
 	const ownFailures = new OwnFailures();
@@ -605,6 +612,13 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const input = event.input ?? {};
 		const wrote = event.toolName === 'read' ? '' : typeof input.path === 'string' ? input.path : typeof input.command === 'string' ? input.command : '';
 		if (!drafted && !wrote.includes(NOTES_DIR)) drafted = [...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...(named?.bare ?? [])].some((f) => wrote.includes(f.split('/').pop() ?? f));
+		// A task may name only a folder, or no file at all: any new document counts.
+		// The checklist names the future files too (trials 5, 6 and 8 in the replay): notes are no draft.
+		if (!drafted && event.toolName !== 'read' && !/checklist\.json/.test(wrote) && !wrote.startsWith(NOTES_DIR)) {
+			const made = `${wrote}\n${typeof input.content === 'string' ? input.content : ''}`;
+			drafted = (/\.save\(|\.build\(|>\s*["']?[^\s"'|;&]+\.(md|txt|html|csv)\b/.test(made) || event.toolName === 'write') &&
+				[...made.matchAll(/([\w./ -]+\.(?:docx|pdf|pptx|xlsx|md|html))\b/gi)].some((m) => !m[1].includes('/tmp/') && !projectNames().has(m[1].trim().split('/').pop()!.toLowerCase()));
+		}
 		numbers.input(typeof input.command === 'string' ? input.command : typeof input.content === 'string' ? input.content : JSON.stringify(input.edits ?? input.newText ?? ''));
 		const shownText = (event.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('\n');
 		numbers.output(shownText);
@@ -640,20 +654,31 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 	};
 	const openedOn = (env.PLE_OPENED || 'on') === 'on';
 	let openedAsks = 0;
-	const neverOpened = async (): Promise<string[]> => {
+	const given = new Set<string>(load<string[]>(env as any, 'given.json') ?? []);
+	/** Up to two texts: the files themselves, then the names of those that did not fit. */
+	const neverOpened = async (): Promise<{texts: string; list: string}> => {
 		const rows = openedOn ? load<Row[]>(env as any, 'inventory.json') : undefined;
-		if (!Array.isArray(rows)) return [];
-		let rest = unopened(rows, log, seenNow());
+		if (!Array.isArray(rows)) return {texts: '', list: ''};
+		let rest = unopened(rows, log, seenNow()).filter((r) => !given.has(r.path));
 		if (rest.length) rest = notRuledOut(rest, await exec(`cat ${SKIPPED} 2>/dev/null`).catch(() => ''), seenNow());
 		openedAsks += 1;
 		console.error(`PLE_OPENED ${JSON.stringify({ask: openedAsks, files: rows.length, unopened: rest.length})}`);
-		return rest.length ? [openedText(rest)] : [];
+		const hand = (env.PLE_HAND || 'on') === 'on' && mode === 'verify' ? await handOver(relay, rest, openedAsks > 1 ? 6_000 : 15_000) : {text: '', given: []};
+		if (hand.given.length) {
+			for (const r of hand.given) given.add(r.path);
+			save(env as any, 'given.json', [...given]);
+			seenNow()?.add(hand.text);
+			console.error(`PLE_HAND ${JSON.stringify({files: hand.given.length, chars: hand.text.length})}`);
+			rest = rest.filter((r) => !given.has(r.path));
+		}
+		return {texts: hand.text, list: rest.length ? openedText(rest) : ''};
 	};
 	pi.on('turn_end', async () => {
 		turns += 1;
 		if (drafted && openedAsks === 0) {
-			const [text] = await neverOpened();
-			if (text) return {entries: [{type: 'custom_message', customType: 'ple-opened', display: true, content: `You have started a deliverable, but ${text}`}]};
+			const {texts, list} = await neverOpened();
+			const content = [list && `You have started a deliverable, but ${list}`, texts && `You have started a deliverable. ${texts}`].filter(Boolean).join('\n\n');
+			if (content) return {entries: [{type: 'custom_message', customType: 'ple-opened', display: true, content}]};
 		}
 		if (frozen || reminded || turns < remindAt) return;
 		reminded = true;
@@ -860,17 +885,21 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			if (mode === 'verify') problems.push(...checks);
 			else report.problems = [...problems, ...checks.map((c) => `[logged only] ${c}`)];
 		}
+		let attached = '';
 		// Once, at the first stop, with or without a valid checklist.
 		if (!sourcesChecked) {
 			sourcesChecked = true;
-			const found = await neverOpened();
+			const unseen = await neverOpened();
+			attached = unseen.texts;
+			const found = [unseen.list, attached && 'Project files whose text was never shown to you: read them at the end of this message and correct your work where they change something.'].filter(Boolean);
 			const traceOn = (env.PLE_TRACE || 'on') === 'on';
-			if (traceOn || limitsOn(env as any)) {
+			if (traceOn || limitsOn(env as any) || gapsOn(env as any)) {
 				const made = [...requiredOutputs(instruction, workdir), ...(named?.paths ?? []), ...(named?.bare ?? []), ...(parsed.items ?? []).filter((it) => it.kind === 'write').map((it) => (it.target ?? '').split('::')[0].trim())]
 					.filter((f) => /\.(docx|pdf|md|txt|html|xlsx|csv|pptx)$/i.test(f))
 					.map((f) => (f.startsWith('/') ? f : `${workdir.replace(/\/+$/, '')}/${f}`));
 				const files = [...new Set(made)].slice(0, 12);
 				if (limitsOn(env as any)) found.push(...(await limitProblems(relay, files, ownFailures)));
+				if (gapsOn(env as any)) found.push(...(await signProblems(relay, files)));
 				if (traceOn) found.push(...(await valueProblems(relay, files, numbers)));
 			}
 			problems.push(...(mode === 'verify' ? found : found.map((c) => `[logged only] ${c}`)));
@@ -907,7 +936,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 		const step = (p: string) => {
 			// A ledger line quotes documents, so its wording must not pick its step.
 			if (p.startsWith('Ledger')) return STEPS.findIndex(([name]) => name === 'rules are met and cited');
-			if (p.startsWith('Limit check')) return STEPS.findIndex(([name]) => name.startsWith('3 files agree'));
+			if (/^(Limit|Signature) check/.test(p)) return STEPS.findIndex(([name]) => name.startsWith('3 files agree'));
 			const i = STEPS.findIndex(([, re]) => re.test(p));
 			return i < 0 ? STEPS.length : i;
 		};
@@ -920,7 +949,7 @@ export function registerChecklist(pi: ExtensionAPI, relay: Relay, workdir: strin
 			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
 			`Review in this order: files exist, files are complete, files agree with each other, ${ledgerOn(env) ? 'rules are met and cited, ' : ''}sources are covered, values are in the files, open items are done, checklist wording. ` +
 			`${blocking.length} problem(s), the first ${listed.length} in that order:\n- ` +
-			listed.join('\n- ');
+			listed.join('\n- ') + (attached ? `\n\n${attached}` : '');
 		return {entries: [{type: 'custom_message', customType: 'ple-checklist', content, display: true}], continue: true};
 	};
 

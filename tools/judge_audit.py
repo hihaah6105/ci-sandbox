@@ -50,6 +50,8 @@ def audit(vdir):
         why = []
         if not ev.strip():
             why.append("no evidence given")
+        elif len(re.findall(r"[a-z]{2,}", re.sub(r"[\w./-]+\.[a-z]{2,5}\b", " ", ev.lower()))) < 4:
+            why.append("the evidence names a file and quotes nothing")
         elif worst < (0.8 if quotes else 0.35):
             why.append("%d%% of %s is in the files" % (round(100 * worst), "a quote" if quotes else "the evidence"))
         elif bare < 0.2:

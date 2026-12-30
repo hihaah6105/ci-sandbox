@@ -53,6 +53,10 @@ o.add("cat > /tmp/a.txt <<'EOF'\nFAIL\nEOF", 'FAIL');
 o.add("python3 - <<'EOF'\nprint(1)\nEOF", 'gate blocked: 2.2 ft PASS');
 ok('11b one that passes does', o.list().length === 0, o.list());
 
+o = new OwnFailures(); o.add('python3 calc.py', 'high tailwater freeboard 1.2 ft FAIL\nblocked gate freeboard 0.4 ft FAIL');
+r = await check('With the high tailwater the freeboard is 1.2 ft, which does not meet the limit.', 'md', o);
+ok('11c a failure that the memo reports is not raised, one it leaves out is', /blocked gate/.test(r) && !/high tailwater/.test(r), r);
+
 const h = {}; registerChecklist({on: (k, f) => (h[k] ??= []).push(f)}, relay, base, {PLE_STATE_DIR: mkdtempSync(path.join(base, 's'))});
 const fire = async (k, ev) => { let x; for (const f of h[k] ?? []) x = (await f(ev)) ?? x; return JSON.stringify(x ?? ''); };
 const memo = base + '/memo.md', prompt = `Write the memo ${memo}`;
@@ -61,8 +65,14 @@ await fire('tool_result', {toolName: 'bash', input: {command: 'python3 calc.py'}
 writeFileSync(memo, 'The new wall is safe in every case that we looked at for this site. '.repeat(12));
 writeFileSync(N + '/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: prompt, target: memo, status: 'done', evidence: 'memo'}]}));
 r = await fire('agent_before_settle', {outcome: 'completed'});
-ok('12 the first stop tells the model about a failure it left out', /Limit check/.test(r) && /high tailwater/.test(r), r);
-r = await fire('agent_before_settle', {outcome: 'completed'});
-ok('13 and the second does not repeat it', !/Limit check/.test(r), r);
+ok('12 a script line alone is no reason for another round', !/Limit check/.test(r), r);
+const h2 = {}; registerChecklist({on: (k, f) => (h2[k] ??= []).push(f)}, relay, base, {PLE_STATE_DIR: mkdtempSync(path.join(base, 's'))});
+const fire2 = async (k, ev) => { let x; for (const f of h2[k] ?? []) x = (await f(ev)) ?? x; return JSON.stringify(x ?? ''); };
+await fire2('before_agent_start', {prompt, systemPromptOptions: {}});
+await fire2('tool_result', {toolName: 'bash', input: {command: 'python3 calc.py'}, content: [{type: 'text', text: 'high tailwater: FAIL'}]});
+writeFileSync(memo + '.csv', 'Case,Demand,Capacity\nHigh water,120 kip,100 kip\n');
+writeFileSync(N + '/checklist.json', JSON.stringify({items: [{id: 'C1', kind: 'write', quote: prompt, target: memo + '.csv', status: 'done', evidence: 'x'}]}));
+r = await fire2('agent_before_settle', {outcome: 'completed'});
+ok('13 a row that breaks its own limit is, and the script line comes along', /High water/.test(r) && /high tailwater/.test(r), r);
 rmSync(base, {recursive: true});
 process.exit(failed ? 1 : 0);

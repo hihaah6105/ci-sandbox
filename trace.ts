@@ -11,7 +11,9 @@
  *   2. a value the model typed itself that is in no project file and in no
  *      result a tool showed it before, in a sentence that does not call it an
  *      assumption, a choice or a calculation.
- * It speaks once and lists places to look at, not proven errors. It cannot see a
+ * Only a value that is found in nothing but draft or replaced files is worth a round of
+ * its own: of the other hits in trials 5 to 8 most were harmless, so they are only
+ * added when the work goes back for another reason. It speaks once and lists places to look at, not proven errors. It cannot see a
  * wrong method, or a right value used for the wrong thing. PLE_TRACE=off: no check.
  */
 import type {Relay} from './checklist.ts';
@@ -111,14 +113,14 @@ for t in targets:
                 continue
             seen.add(key)
             if who and where and not any(w in where for w in who):
-                wrong.append({"n": n, "says": who[:2], "in": sorted(where, key=lambda d: not flags.get(d))[:3], "places": len(where), "s": s[:220]})
+                wrong.append({"n": n, "says": who[:2], "in": sorted(where, key=lambda d: not flags.get(d))[:3], "places": len(where), "s": s[:220], "old": all(flags.get(d) or re.search(r"(?<![a-z])(draft|prelim\w*|superseded|old|void|obsolete)(?![a-z])", d.lower()) for d in where)})
             elif not where:
                 loose.append({"n": n, "s": s[:220]})
-wrong.sort(key=lambda w: w["places"])
+wrong.sort(key=lambda w: (not w["old"], w["places"]))
 print(json.dumps({"wrong": wrong[:40], "loose": loose[:300], "docs": len(docs)}))
 `;
 
-interface Hit {n: string; s: string; says?: string[]; in?: string[]; places?: number}
+interface Hit {old?: boolean; n: string; s: string; says?: string[]; in?: string[]; places?: number}
 
 const NUMBER = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
 /** Words that tell the reader where a value without a source comes from. */
@@ -143,7 +145,7 @@ export function traceText(wrong: Hit[], loose: Hit[], numbers: Numbers): string[
 	const out: string[] = [];
 	if (wrong.length) {
 		out.push(
-			`Value source: ${wrong.length} value(s) stand next to the name of a project document that does not contain them, while another project file does. ` +
+			`Value source${wrong.some((w) => w.old) ? ' (a draft or replaced file)' : ''}: ${wrong.length} value(s) stand next to the name of a project document that does not contain them, while another project file does. ` +
 			`Open both files at that value. If the credit is wrong, correct the source, and if that file is a draft, older or rejected version, use the value from the one that governs and redo what depends on it. If the sentence is right (a calculated value, or two sources in one sentence), leave it:\n  - ` +
 			wrong.slice(0, 8).map((w) => `${w.n}: credited to ${w.says!.join(' or ')}, found only in ${w.in!.join(', ')}${w.places! > 3 ? ` and ${w.places! - 3} more` : ''}: "${w.s}"`).join('\n  - '),
 		);

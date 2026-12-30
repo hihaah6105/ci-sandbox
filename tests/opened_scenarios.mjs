@@ -148,7 +148,7 @@ const {namedOutputs} = await import(R + 'writecheck.ts');
   await fire('tool_result', {toolName: 'bash', input: {command: `python3 -c "x=open('${T}data/big.csv.txt').read(); print('ok')"`}, content: [{type: 'text', text: 'ok'}]});
   await fire('tool_result', {toolName: 'write', input: {path: base + '/output/memo.md'}, content: [{type: 'text', text: 'written'}]});
   const r = await fire('turn_end', {});
-  ok('29 the reminder lists the file that was loaded silently, not the one that was printed', /1 project file\(s\) was never shown/.test(r) && r.includes('big.csv') && !r.includes('long.pdf') && !r.includes('short.docx'), r);
+  ok('29 the reminder lists the file that was loaded silently, not the one that was printed', /1 project file\(s\) that was never shown/.test(r) && r.includes('big.csv') && !r.includes('long.pdf') && !r.includes('short.docx'), r);
   const off = {PLE_SHOW: 'off', PLE_STATE_DIR: mkdtempSync(path.join(base, 's'))};
   ok('30 PLE_SHOW=off adds nothing to the prompt', (await showDocuments(relay, rows, off)) === '');
   const many = Array.from({length: 30}, (_, i) => row(`m/n${i}.txt`, {chars: 9000}));

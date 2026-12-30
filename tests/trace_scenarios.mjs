@@ -57,6 +57,8 @@ ok('8c reading the deliverable does not make it a source for itself', r.every((x
 
 const env = () => ({PLE_STATE_DIR: mkdtempSync(path.join(base, 's'))});
 let p = await showRules(relay, env(), ['admin/Permit_Letter.docx']);
+doc('h/Site_Plan.pdf', 'The operator shall keep a signed log at the gate house.');
+ok('8d a rule without a number is shown when there is room', /signed log/.test(await showRules(relay, env(), [])));
 ok('9 rule sentences are in the prompt with their document', /\[h\/Drainage_Study_Accepted\.pdf\]\n- The spillway shall pass the peak inflow with at least 2\.0 ft/.test(p) && !/grey|15 April/.test(p), p);
 doc('h/Huge_Spec.pdf', Array.from({length: 900}, (_, i) => `Item ${i} shall be at least ${i + 3} mm thick when placed near the wall of the basin.`).join('\n'));
 p = await showRules(relay, env(), []);
@@ -76,5 +78,7 @@ ok('12 the first stop sends the wrong credit back', /Value source/.test(r) && /1
 list({quote: 'something the task never said at all here'});
 r = await fire('agent_before_settle', {outcome: 'completed'});
 ok('13 the second does not repeat it, and checklist wording alone is no reason to go on; no self-audit', /final message/.test(r) && !/Value source|quote is not/.test(r), r);
+r = [await check('The Permit Letter gives 1,240 cfs.')].join();
+ok('14 a value held by an accepted file is listed without the draft mark, so it causes no round alone', /^Value source: 1 value/.test(r), r);
 rmSync(base, {recursive: true});
 process.exit(failed ? 1 : 0);
