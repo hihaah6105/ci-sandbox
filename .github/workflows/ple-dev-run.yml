@@ -83,7 +83,7 @@ on:
         description: >-
           Parts of our harness to switch off for a comparison, with commas:
           inventory, documents, rules, gaps, cases, checklist, opened, handover,
-          values, consistency, final, write_check, draft, apps, resume.
+          values, consistency, final, write_check, draft, apps, resume, wrap_up.
           "all" = the official starter without our additions. Empty = everything on.
         required: false
         default: ''
@@ -243,7 +243,8 @@ jobs:
               "inventory": "PLE_INVENTORY", "documents": "PLE_SHOW", "rules": "PLE_SHOW_RULES", "gaps": "PLE_GAPS",
               "cases": "PLE_CASES", "checklist": "PLE_CHECKLIST", "opened": "PLE_OPENED", "handover": "PLE_HAND",
               "values": "PLE_TRACE", "consistency": "PLE_CONSIST", "final": "PLE_FINAL", "write_check": "PLE_WRITECHECK",
-              "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME"}
+              "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME",
+              "wrap_up": "PLE_WRAPUP"}
           off = [p for p in re.split(r"[,\s]+", off.strip()) if p]
           if off == ["all"]:
             off = list(SWITCHES)

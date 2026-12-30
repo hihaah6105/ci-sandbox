@@ -38,6 +38,8 @@ export interface Settings {
 	writeCheck: boolean;
 	/** One reminder to write a first draft early. */
 	draftReminder: boolean;
+	/** One notice when most of the time or money is used. */
+	wrapUp: boolean;
 	/** Carry on after a lost reply or a rate limit. */
 	resume: boolean;
 	maxResumes: number;
@@ -45,6 +47,10 @@ export interface Settings {
 	resumeWaitMs: number;
 	/** Development: stop at once if the key turns out to be on the free tier. */
 	requirePaid: boolean;
+	/** Dollars a task should cost: wrap_up.ts tells the model in time. 0 is no budget. */
+	budget: number;
+	/** Dollars per million fresh input, cached input and output tokens. */
+	price: number[];
 	/** Set by harness.py from the evaluator's deadline. 0 if unknown. */
 	minutes: number;
 	/** Used for the draft reminder only when no deadline is known. */
@@ -74,11 +80,14 @@ export function readSettings(env: Env = process.env): Settings {
 		finalMessage: on('PLE_FINAL'),
 		writeCheck: on('PLE_WRITECHECK'),
 		draftReminder: on('PLE_DRAFT'),
+		wrapUp: on('PLE_WRAPUP'),
 		resume: on('PLE_RESUME'),
 		maxResumes: count(env.PLE_RESUME_MAX, 10),
 		maxRateWaits: count(env.PLE_RESUME_RATE_MAX, 40),
 		resumeWaitMs: count(env.PLE_RESUME_WAIT_MS, 5000),
 		requirePaid: env.PLE_REQUIRE_PAID === 'on',
+		budget: count(env.PLE_BUDGET_USD || env.PLE_MAX_COST_USD, 0),
+		price: [0, 1, 2].map((i) => count(env.PLE_PRICE?.split(',')[i], 0)),
 		minutes: count(env.PLE_AGENT_TIMEOUT_MINUTES, 0),
 		expectedSteps: count(env.PLE_MAX_STEPS, 160) || 160,
 	};

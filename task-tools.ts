@@ -34,6 +34,7 @@ import {registerResume} from './extension/resume.ts';
 import {registerStopCheck} from './extension/stop_check.ts';
 import {Task} from './extension/task.ts';
 import {registerDraftReminder, registerWriteCheck} from './extension/write_check.ts';
+import { registerWrapUp } from "./extension/wrap_up.ts";
 
 const RELAY = process.env.TASK_RELAY_URL ?? "";
 const WORKDIR = process.env.TASK_WORKDIR ?? "/";
@@ -204,4 +205,5 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 	registerResume(pi, task.settings);
 	registerWriteCheck(pi, task);
 	registerDraftReminder(pi, task);
+	registerWrapUp(pi, task);
 }

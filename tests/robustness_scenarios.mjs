@@ -9,6 +9,7 @@ import {runScript} from '../extension/bridge.ts';
 import {registerInventory} from '../extension/inventory.ts';
 import {isDraft, registerStopCheck} from '../extension/stop_check.ts';
 import {registerDraftReminder, registerWriteCheck} from '../extension/write_check.ts';
+import {registerWrapUp} from '../extension/wrap_up.ts';
 import {NOTES, cleanContainer, finish, makeAgent, makeTask, ok, python, relay, writeChecklist} from './support.mjs';
 
 const base = mkdtempSync(path.join(tmpdir(), 'ple-robust-'));
@@ -207,6 +208,9 @@ for (const [name, text] of [['cut off', '{"items": [{"id"'], ['empty', ''], ['a 
   ok('31 notes in /tmp are no draft, also when a script prints their bare name',
     !draft("python3 -c \"open('/tmp/notes.md','w').write('x'); print('Initialized notes.md')\" > /tmp/log.txt")
     && !draft('cd /tmp && echo x > notes.md') && !draft('pdftotext "in/Site Plan.pdf" - > /tmp/a.txt'));
+  ok('31a nor is a script that writes the checklist, though it names the package',
+    !isDraft('write', {path: '/tmp/make_list.py', content: "open('/tmp/ple_notes/checklist.json','w'); target='output/submission.zip'"}, task)
+    && isDraft('write', {path: 'output/plan.csv', content: 'a,b'}, task));
   ok('32 a memo is one, wherever the command runs',
     draft("python3 -c \"d.save('Foundation Memo.docx')\"") && draft('cd /tmp/x && cp memo.docx y; echo x > /app/memo.md') && draft('cp /tmp/build.md x; echo x > report.md'));
 }
@@ -222,6 +226,20 @@ for (const [name, text] of [['cut off', '{"items": [{"id"'], ['empty', ''], ['a 
   const results = await Promise.allSettled([first, ...['absent_files', 'fingerprints', 'draft_status'].map((n) => runScript(slow, n, {}))]);
   const missing = results.filter((r) => /not installed|No module|No such file or directory: '.tmp.ple_harness/.test(String(r.reason)));
   ok('29 no script starts before all of them are copied', missing.length === 0, missing.map(String));
+}
+{
+  const wrap = (env) => {
+    const agent = makeAgent((pi) => registerWrapUp(pi, makeTask(base, env)));
+    return async (n) => { let out = ''; for (let i = 0; i < n; i++) out += await agent.reply({usage: {input: 100_000, cacheRead: 1_000_000, output: 10_000}}) ?? ''; return out; };
+  };
+  // Each reply costs 0.075 + 0.075 + 0.0375 = $0.1875.
+  const money = {PLE_MAX_COST_USD: '1', PLE_PRICE: '0.75,0.075,3.75'};
+  const play = wrap(money);
+  ok('33 no notice while enough money is left', (await play(3)) === '');
+  const said = await play(3);
+  ok('34 one notice at three quarters of the money', (said.match(/of the budget/g) ?? []).length === 1 && /75 percent/.test(said), said);
+  ok('34a a soft budget does the same', /75 percent/.test(await wrap({PLE_BUDGET_USD: '1', PLE_PRICE: money.PLE_PRICE})(5)));
+  ok('35 none without a limit, or when switched off', (await wrap({})(20)) === '' && (await wrap({...money, PLE_WRAPUP: 'off'})(8)) === '');
 }
 rmSync(base, {recursive: true, force: true});
 finish();

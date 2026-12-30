@@ -55,11 +55,13 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `write_check` | `PLE_WRITECHECK` | `write_check.ts`, `check_written.py`, `file_faults.py` | Broken, empty or misplaced files, reported on the write itself. |
 | `draft` | `PLE_DRAFT` | `write_check.ts`, `draft_status.py` | One reminder if no draft exists after a third of the time. |
 | `apps` | `PLE_APPS` | `harness.py` | Tells the model which live apps the task has. |
+| `wrap_up` | `PLE_WRAPUP` | `wrap_up.ts` | One notice when three quarters of the time or money is used, so that the checks and the final message still run. |
 | `resume` | `PLE_RESUME` | `resume.ts` | Carries on after a lost reply or a rate limit. |
 
 Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (3), `PLE_CHECKLIST_REMIND_AT`
 (12 replies), `PLE_RESUME_MAX` (10), `PLE_RESUME_RATE_MAX` (40),
-`PLE_RESUME_WAIT_MS` (5000).
+`PLE_RESUME_WAIT_MS` (5000), and `PLE_BUDGET_USD` with `PLE_PRICE`, which
+`submission.stage2.yaml` sets: the soft budget of a task that `wrap_up.ts` uses.
 
 **What is known about their effect:** development runs show that the parts work as
 described and what they cost. They do not yet show that any part raises the score.

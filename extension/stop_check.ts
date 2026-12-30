@@ -66,6 +66,8 @@ export function isDraft(tool: string, input: ToolInput, task: Task): boolean {
 	if (!wrote.includes(NOTES_DIR) && [...required, ...paths, ...bare].some((f) => wrote.includes(baseName(f)))) return true;
 	// A task may name only a folder, or no file at all.
 	const made = `${wrote}\n${asText(input.content)}`;
+	// Nor is a script that writes the checklist, though it names every deliverable.
+	if (/checklist\.json/.test(made)) return false;
 	if (tool !== 'write' && !SAVES.test(made)) return false;
 	if (PACKAGE_FILE.test(made)) return true;
 	// The model's own notes: /tmp/notes.md, also where a script only prints "Saved notes.md".

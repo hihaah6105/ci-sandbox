@@ -61,7 +61,7 @@ export function makeAgent(...parts) {
       return event.systemPromptOptions.appendSystemPrompt ?? '';
     },
     tool: async (toolName, input, text = '') => textOf(await fire('tool_result', {toolName, input, content: text ? [{type: 'text', text}] : []})),
-    reply: async () => (await fire('turn_end', {message: {role: 'assistant', content: [{type: 'toolCall'}]}}))?.entries?.[0]?.content ?? '',
+    reply: async (message = {}) => (await fire('turn_end', {message: {role: 'assistant', content: [{type: 'toolCall'}], ...message}}))?.entries?.[0]?.content ?? '',
     /** The message that sends the model back, or "". */
     stop: async () => (await fire('agent_before_settle', {outcome: 'completed'}))?.entries?.[0]?.content ?? '',
   };
