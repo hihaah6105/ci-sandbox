@@ -32,6 +32,7 @@ import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {NOTES_DIR, log, logFailure, readText, runScript} from './bridge.ts';
 import {CHECKLIST} from './checklist.ts';
 import {consistencyProblems} from './consistency.ts';
+import {CHECKING} from './gaps.ts';
 import {type Task, message} from './task.ts';
 
 const RECORD = `${NOTES_DIR}/improvements.json`;
@@ -63,13 +64,13 @@ const QUESTIONS: Record<Focus, string> = {
 		`1. From the instruction and the project documents, list the requirements that decide a result. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere.\n` +
 		`2. Write ${CHECK}, a new script that works each of these out again from the original project files. Do not import, copy or read limits, factors or results from scripts, registers or notes you made before: take each from its source. ` +
 		`The script gets one argument, a folder, and reads the delivered files from that folder only, under the names listed above. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds. ` +
-		`Run it on the present files before you change anything: python3 ${CHECK} . (from the working folder). For each FAIL, read the source again first: the check can be the one that is wrong.\n` +
+		`Run it on the present files before you change anything: python3 ${CHECK} . (from the working folder). For each FAIL, read the source again first: the check can be the one that is wrong. A check that only repeats the author's reading or method proves nothing:\n${CHECKING}\n` +
 		`3. For a memo, review or reply, do the same with its statements: each number, date, name and conclusion against the file it comes from, and what the sources say that the text leaves out or contradicts.`,
 	goal:
 		`Question of this round: can the design come closer to the goal that the task sets, with every rule still met?\n` +
-		`1. State the goal as one number, computed the way the task defines it, and its value in the delivered files.\n` +
+		`1. State the goal as one number, computed the way the task defines it, and its value in the delivered files. If the task names a target or reference that the design already meets, and nothing says that going further counts, change nothing and stop.\n` +
 		`2. Let a script search the real alternatives in the project data (sizes, routes, layouts, sequences, combinations, not only one item at a time), with every rule as a hard limit.\n` +
-		`3. Take a better design only if every rule passes in the worst case. Then update every file that depends on it, and check the finished files again. One broken rule loses more than a better number gains. If the present design is the best you can prove, leave it.`,
+		`3. Take a better design only if every rule passes in the worst case, with no less room to a limit that can void the result. Then update every file that depends on it, and check the finished files again. One broken rule loses more than a better number gains. If the present design is the best you can prove, leave it.`,
 	reader:
 		`Question of this round: does the reader get all that was asked for?\n` +
 		`1. Go through the instruction sentence by sentence. For each thing it asks for, find the place in the delivered files that answers it, with the value, its unit, the reason and the source document with its clause or section.\n` +

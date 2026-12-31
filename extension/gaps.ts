@@ -19,6 +19,12 @@ What the reader needs to be able to trust (when the task asks for a memo, review
 - Facts about how someone else's test or model was set up come from a file you can name. If no file says it, say that it is not stated.
 - Never sign, initial, approve or concur for another person. Leave the name, signature and date for them to fill in, marked as open.`;
 
+/** How a check finds what its author missed. Advice only: its effect on the score is not measured yet. */
+export const CHECKING =
+	`- Cover every item: apply each limit to every element, row and case it covers, and print how many were checked out of how many there are. Never skip an item because it was designed by another method: a limit that a source states holds for it too, unless a source exempts it.\n` +
+	`- Test a rule that can void the whole result a second time by a different method, such as another formula or library, reading the delivered file and not your own model of it. If the two disagree, find out why before you rely on either.\n` +
+	`- Leave room: others will calculate with their own tools and rounding. Do not design into a stated tolerance, or to within about 2% of a limit, when a slightly larger size or gap removes the doubt. Where a source fixes the value, or the goal truly needs that room, keep it and say so.`;
+
 /**
  * One design failed in its own least favourable case. Code cannot see a case that
  * was never calculated, so this is advice only.
@@ -28,6 +34,7 @@ export const CASES = `
 Limits and the least favourable case (when the task asks for a design, a check or a recommendation):
 - Before you choose a design, note each condition the project files leave open or give as a range (loads, levels, flows, soil, equipment out of service, whether other work is done), and the value of each that is worst for your design. The worst value can differ from one limit to the next.
 - Check the final design with one script that prints a line for every limit in every such case: the case, the result, the limit, and PASS or FAIL. Run it again after any change to the design.
+${CHECKING}
 - If a line fails, change the design until it passes. If no design can pass, or if a pass depends on an open condition, say so plainly in the deliverable and in the final message: which case, by how much, and what must be confirmed.`;
 
 /** Advice for the prompt, with the files that documents name but the folder lacks. */
