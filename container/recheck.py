@@ -103,6 +103,7 @@ def run(args):
         "written": bool(current), "error": error, "checks": len(said),
         "blind": blind,
         "fixed": listed(fixed), "broke": listed(broke), "failing": listed(failing),
+        "verdicts": [[name, "PASS" if ok else "FAIL", detail[:120]] for name, (ok, detail) in said.items()][:60],
     }
 
 

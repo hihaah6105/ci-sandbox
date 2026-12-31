@@ -181,9 +181,10 @@ def text_of_memo():
 
 
 session = start([
+    ("read", {"path": "output/memo.md"}), "The rules are written.",
     write("output/memo.md", BETTER), change("11.9", QUOTE), "Round one is done.",
     write("output/memo.md", MEMO.replace("12.5", "3.3")), "Round two is done.", "I will not mend it.",
-    "The sources hold.",
+    "The rules are written.", "The sources hold.",
     "Last message: P-2 loses 11.9 ft."])
 printed = io.StringIO()
 with contextlib.redirect_stdout(printed):
@@ -193,6 +194,9 @@ rounds = [i for i, s in enumerate(SEEN) if "Improvement round 1" in s]
 ok("7 a round starts from a clean page that still holds the task and the rules",
    rounds and "First message" not in SEEN[rounds[0]] and ASK in SEEN[rounds[0]] and "Working method" in SEEN[rounds[0]]
    and "shall not exceed 15 ft" in SEEN[rounds[0]], (rounds, SEEN[rounds[0]][-3000:] if rounds else logs[-2000:]))
+ok("7b the inspector cannot open the results before its check",
+   rounds and "Closed until your rules" in SEEN[rounds[0] + 1] and "12.5 ft" not in SEEN[rounds[0] + 1].replace(ASK, ""),
+   SEEN[rounds[0] + 1][-2500:] if rounds else "")
 ok("8 the supported change is kept and the unsupported one undone", text_of_memo() == BETTER and '"result":"undone"' in logs, logs[-2500:])
 ok("9 the reader gets the message written after the rounds", answer == "Last message: P-2 loses 11.9 ft.", answer)
 ok("10 the script was used up and no part failed", not SCRIPT and " failed:" not in logs, (SCRIPT, logs[-2500:]))
@@ -212,16 +216,16 @@ memos = [next(p.glob("artifacts/demo/files/**/memo.md")).read_text() for p in ma
 ok("11 every version can be graded: first, kept, undone", memos == [MEMO, BETTER, MEMO.replace("12.5", "3.3")]
    and (made[0] / "artifacts/demo/final_message.md").read_text() == "First message: P-2 loses 12.5 ft.", [r["label"] for r in rows])
 
-# Nothing to improve: no more calls than the three questions need, and the first message stands.
-session = start(["Nothing is wrong.", "All is answered."])
+# Nothing to improve: no more calls than the questions need, and the first message stands.
+session = start(["The rules are written.", "Nothing is wrong.", "All is answered."])
 answer = asyncio.run(harness.solve(session))
 ok("12 rounds that change nothing leave the files and the message alone",
-   answer == "First message: P-2 loses 12.5 ft." and text_of_memo() == MEMO and len(SEEN) == 6, (answer, len(SEEN)))
+   answer == "First message: P-2 loses 12.5 ft." and text_of_memo() == MEMO and len(SEEN) == 7, (answer, len(SEEN)))
 
 # Cut off in the middle of a round by the cost limit.
-harness.MAX_COST, harness.PRICE[:] = 7.5 * 1100 / 1e6, [1.0, 1.0, 1.0]
+harness.MAX_COST, harness.PRICE[:] = 8.5 * 1100 / 1e6, [1.0, 1.0, 1.0]
 os.environ["PLE_PRICE"] = "0.000001,0.000001,0.000001"  # the model itself is not told
-session = start([write("output/memo.md", "half a memo"), ("bash", {"command": "sleep 1"}), ("bash", {"command": "sleep 5"}), ("bash", {"command": "sleep 5"}), "end"])
+session = start(["The rules are written.", write("output/memo.md", "half a memo"), ("bash", {"command": "sleep 1"}), ("bash", {"command": "sleep 5"}), ("bash", {"command": "sleep 5"}), "end"])
 answer = asyncio.run(harness.solve(session))
 logs = "\n".join(session.logs)
 ok("13 a run cut off inside a round delivers the best version and its message",

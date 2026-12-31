@@ -7,6 +7,8 @@
  *   2. The model starts from a clean page: the conversation is replaced by the
  *      task, its own notes and the files. It then reads its work as a checker who
  *      did not write it would, and a call costs a fraction of what it did.
+ *      In a round about the sources it is an inspector first: until it has written the
+ *      rules and its check, code keeps the results and the maker's notes closed.
  *   3. One question is asked: is it right by the sources, can the design goal be
  *      met better, or does the reader get what was asked for?
  *   4. Code compares the new files with the best version. A round is undone if it
@@ -31,7 +33,7 @@
  * What code cannot see is a wrong method that quotes a real source.
  */
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
-import {NOTES_DIR, log, logFailure, readText, runScript} from './bridge.ts';
+import {NOTES_DIR, SCRIPTS_DIR, log, logFailure, readText, runScript} from './bridge.ts';
 import {CHECKLIST} from './checklist.ts';
 import {consistencyProblems} from './consistency.ts';
 import {CHECKING} from './gaps.ts';
@@ -50,6 +52,11 @@ const MAX_COST_RATIO = 1;
 const MAX_NOTES = 20_000; // characters
 const MAX_FILES_LISTED = 40;
 
+/** Where the inspector writes down the rules before it sees the results. */
+const RULES = `${NOTES_DIR}/inspector.md`;
+/** After this many refused calls the inspector may open what it likes: a wrong refusal must not stop the work. */
+const MAX_REFUSED = 6;
+
 export type Focus = 'sources' | 'goal' | 'reader';
 
 /** A task that wants something as low or as high as possible. */
@@ -60,15 +67,28 @@ const PROSE = /\.(?:docx|pdf|md|txt|html|pptx)$/i;
 
 export const hasGoal = (text: string): boolean => GOAL.test(text);
 
+/**
+ * The first half of a round about the sources. The inspector knows the task and the
+ * project files, and has never seen how the work was done or what came out.
+ */
+const INSPECTOR = `You are the inspector of this work. Someone else did it. `;
+const BLIND = `You have not seen how, and you do not see the results yet: until you stop, the delivered files and the maker's notes and scripts stay closed. That keeps their mistakes out of your check.\n`;
+const INFORMED = `The maker's notes, the scripts and the delivered files are open to you.\n`;
+const INSPECT =
+	`The design is judged by the task's own rules. Breaking one hard rule can cost more than half of the points, however good the rest is.\n` +
+	`1. From the instruction and the project documents, write ${RULES}: one line for each requirement that decides a result, with its limit or its answer, the file and clause it comes from, and what it applies to. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere. ` +
+	`Assume nothing: a value, method or formula without a source is marked OPEN. For a memo, review or reply, work out the answers yourself and write them there.\n` +
+	`2. If results can be checked by a script, write ${CHECK} with the write tool. It works each requirement out again from the original project files, by the method the source gives. ` +
+	`It gets one argument, a folder, and reads the delivered files from that folder only, under the names below. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds.\n${CHECKING}\n` +
+	`Do not run it on the delivered files. Stop with a short text reply when both are written: code then runs the check and shows you the outcome.`;
+
 const QUESTIONS: Record<Focus, string> = {
 	sources:
 		`Question of this round: is every result right by the project's own sources?\n` +
-		`Work in this order, so that you do not take over the maker's reading: the rules, then the check, then the results. Until the check has run, open the delivered files only to see their layout (names, columns, units), and do not open the maker's notes or scripts.\n` +
-		`1. From the instruction and the project documents, list the requirements that decide a result. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere.\n` +
-		`2. Write ${CHECK}, a new script that works each of these out again from the original project files. Do not import, copy or read limits, factors or results from scripts, registers or notes you made before: take each from its source. ` +
-		`The script gets one argument, a folder, and reads the delivered files from that folder only, under the names listed above. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds. ` +
-		`Run it on the present files before you change anything: python3 ${CHECK} . (from the working folder). For each FAIL, read the source again first: the check can be the one that is wrong. A check that only repeats the author's reading or method proves nothing:\n${CHECKING}\n` +
-		`3. For a memo, review or reply, do the same with its statements: each number, date, name and conclusion against the file it comes from, and what the sources say that the text leaves out or contradicts.`,
+		`1. For each FAIL, read the source again first: the check can be the one that is wrong. Then correct the files, or the check.\n` +
+		`2. Compare your list in ${RULES} with the delivered files, texts included: each number, date, name and conclusion, and what the sources say that the files leave out or contradict.\n` +
+		`3. List every assumption, method and formula that the results rest on. Where a source gives one, the files must use that one. Where none does, the files must say that it is an assumption, and why it is on the safe side.\n` +
+		`4. The maker's notes and scripts may be opened to understand a difference. They are not a source.`,
 	goal:
 		`Question of this round: can the design come closer to the goal that the task sets, with every rule still met?\n` +
 		`1. State the goal as one number, computed the way the task defines it, and its value in the delivered files. If the task names a target or reference that the design already meets, and nothing says that going further counts, change nothing and stop.\n` +
@@ -103,6 +123,8 @@ export interface Rechecked {
 	fixed: [string, string][];
 	broke: [string, string][];
 	failing: [string, string][];
+	/** Every line of the present check. */
+	verdicts: [string, 'PASS' | 'FAIL', string][];
 }
 /** What went unnoticed when code put wrong numbers into copies of the files. */
 export interface Spoiled {
@@ -135,6 +157,34 @@ export function checkFaults(tests: Rechecked): string[] {
 	if (tests.error) return [`${CHECK} gave no result on the delivered files: ${tests.error}.`];
 	if (tests.blind) return [`${CHECK} prints the same for an empty folder: it does not read the delivered files from its argument.`];
 	return tests.failing.length ? [`${CHECK} still fails: ${lines(tests.failing)}. Correct the files, or the check if the source shows that it is wrong, or say in the files that this is not met.`] : [];
+}
+
+const pattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Finds a tool call that would show the inspector the results or the maker's reasoning. */
+export function closedTo(names: string[], scripts: string[]): (tool: string, input: unknown) => boolean {
+	const folders = [...new Set(names.map((f) => f.slice(0, f.lastIndexOf('/'))).filter(Boolean))];
+	const closed = new RegExp([
+		`(?<![\\w-])(?:${names.map(pattern).join('|') || '(?!)'})(?![\\w-])`,
+		// The folder as a whole, or a pattern in it. Input files beside the results stay open.
+		`(?<![\\w-])(?:${folders.map(pattern).join('|') || '(?!)'})/?(?:[*?\\s"';|)&]|$)`,
+		// A result by its bare name, after a change of folder.
+		`(?<![\\w./-])(?:${names.map((f) => pattern(f.split('/').pop()!)).join('|') || '(?!)'})(?![\\w-])`,
+		`${NOTES_DIR}/(?:notes\\.md|checklist\\.json|check_\\d+\\.py)`,
+		`${SCRIPTS_DIR}/`,
+		// Running its own check on the delivered files is left to code.
+		`python3?[ \\t]+\\S*check\\.py[ \\t]+(?!/tmp/)[\\w./"']`,
+		...scripts.map(pattern),
+	].join('|'));
+	return (tool, input) => {
+		const {path, command} = (input ?? {}) as {path?: unknown; command?: unknown};
+		// Its own check names the results, of course.
+		if (path === CHECK || path === RULES) return false;
+		const text = typeof command === 'string' ? command : typeof path === 'string' ? path : JSON.stringify(input ?? '');
+		if (tool === 'write' || tool === 'edit') return names.some((f) => typeof path === 'string' && (path === f || path.endsWith(`/${f}`)));
+		// What a command writes into a script shows nothing.
+		return closed.test(text.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2(?=\s|$)/g, ''));
+	};
 }
 
 /** Where the check says PASS whatever the files say. */
@@ -178,6 +228,14 @@ export class Improver {
 	private rounds = 0;
 	private undone = 0;
 	private mended = false;
+	/** Set while the inspector must not see the results. */
+	private closed?: ReturnType<typeof closedTo>;
+	private inspecting = false;
+	private refused = 0;
+	/** Dollars spent when the round began. */
+	private roundStart = 0;
+	/** Whether this round's check was tested with wrong numbers. */
+	private tested = false;
 	/** Files changed since they were last checked by the sources. */
 	private unchecked = false;
 	private contradictions = 0;
@@ -197,6 +255,18 @@ export class Improver {
 		if ((tool === 'write' || tool === 'edit') && typeof input.path === 'string' && /\.(?:py|sh|js)$/.test(input.path)) this.scripts.add(input.path);
 	}
 
+	/** Keeps the results closed to the inspector until its rules and its check are written. */
+	beforeTool(tool: string, input: unknown): {block: true; reason: string} | undefined {
+		if (!this.closed?.(tool, input)) return undefined;
+		this.refused += 1;
+		log('PLE_INSPECT', {refused: this.refused, tool});
+		if (this.refused > MAX_REFUSED) {
+			this.closed = undefined;
+			return undefined;
+		}
+		return {block: true, reason: `Closed until your rules and your check are written: the delivered files and the maker's notes and scripts. The project files are open, with text copies in ${NOTES_DIR}/text. Write ${CHECK} with the write tool, then stop with a short reply.`};
+	}
+
 	/** Remembers the last reply that was meant to end the work. */
 	sawReply(text: string, calledTool: boolean): void {
 		if (text.trim() && !calledTool) this.lastText = text.trim();
@@ -212,6 +282,8 @@ export class Improver {
 			if (hasGoal(`${this.task.instruction}\n${this.task.brief}`)) this.waiting.push('goal');
 			if (this.names.some((f) => PROSE.test(f))) this.waiting.push('reader');
 			this.contradictions = (await consistencyProblems(this.task)).length;
+		} else if (this.open && this.inspecting) {
+			return this.openFiles();
 		} else if (this.open) {
 			const mend = await this.judge(this.open);
 			if (mend) return mend;
@@ -239,6 +311,27 @@ export class Improver {
 			logFailure('PLE_IMPROVE', err);
 			return undefined;
 		}
+	}
+
+	/** The second half of a round about the sources: what the inspector's check says about the files. */
+	private async openFiles() {
+		this.inspecting = false;
+		this.closed = undefined;
+		const tests = await this.recheck('sources');
+		const outcome: string[] = [];
+		if (!tests?.written) outcome.push(`There is no ${CHECK}. If the files hold results that a script can check, write it now.`);
+		else if (tests.error) outcome.push(`${CHECK} gave no result on the delivered files: ${tests.error}. Mend it first.`);
+		else {
+			outcome.push(tests.failing.length ? `FAIL: ${lines(tests.failing)}` : `All ${tests.checks} checks pass.`);
+			outcome.push(...(tests.blind ? checkFaults(tests) : await this.spoil(tests)));
+			this.tested = !tests.blind;
+		}
+		log('PLE_INSPECT', {round: this.rounds, checks: tests?.checks, failing: tests?.failing.length, error: tests?.error, refused: this.refused, blind: this.task.settings.blindInspector, usd: round(this.task.spent.usd - this.roundStart), used: this.used()});
+		for (const verdict of tests?.verdicts ?? []) log('PLE_VERDICT', [this.rounds, ...verdict]);
+		return {
+			entries: [message('ple-improve-open', `The delivered files are open. Code ran ${CHECK} on them:\n- ${outcome.join('\n- ')}\nTo run it yourself: python3 ${CHECK} . (from the working folder)\n\n${this.roundText('sources')}`)],
+			continue: true,
+		};
 	}
 
 	/** Tests the new check itself. Only worth its time while the model can still be asked. */
@@ -278,7 +371,7 @@ export class Improver {
 		// Only files with values need a script; a memo may be checked by reading.
 		const owed = focus === 'sources' && tests && (tests.written || this.names.some((f) => DATA.test(f))) ? checkFaults(tests) : [];
 		const mayAsk = !this.mended && this.task.spent.share() < MEND_BELOW;
-		if (focus === 'sources' && tests && mayAsk) owed.push(...(await this.spoil(tests)));
+		if (focus === 'sources' && tests && mayAsk && !this.tested) owed.push(...(await this.spoil(tests)));
 		if (!changed) {
 			if (owed.length && mayAsk) {
 				this.mended = true;
@@ -335,16 +428,20 @@ export class Improver {
 			return;
 		}
 		if (focus === 'sources') this.unchecked = false;
-		await this.task.relay('exec', {command: `rm -f ${RECORD} ${CHECK}`, timeout_sec: 30});
+		await this.task.relay('exec', {command: `rm -f ${RECORD} ${CHECK} ${RULES}`, timeout_sec: 30});
 		await this.run('open');
 		this.open = focus;
-		this.mended = false;
+		this.mended = this.tested = false;
+		this.inspecting = focus === 'sources';
+		this.refused = 0;
+		this.roundStart = this.task.spent.usd;
+		this.closed = this.inspecting && this.task.settings.blindInspector ? closedTo(this.names, [...this.scripts]) : undefined;
 		this.rounds += 1;
 		log('PLE_IMPROVE', {round: this.rounds, focus, result: 'started', used: this.used()});
 		return {
 			entries: [
 				{type: 'compaction' as const, summary: await this.cleanPage(focus), firstKeptEntryId: null},
-				message('ple-improve', this.roundText(focus)),
+				message('ple-improve', this.inspecting ? await this.inspectText() : this.roundText(focus)),
 			],
 			continue: true,
 		};
@@ -363,15 +460,20 @@ export class Improver {
 		const notes = (await readText(this.task.relay, `${NOTES_DIR}/notes.md`).catch(() => '')).trim();
 		const files = this.names.slice(0, MAX_FILES_LISTED).map((f) => `- ${f}`).join('\n');
 		const scripts = [...this.scripts].slice(-20).map((f) => `- ${f}`).join('\n');
-		const blind = focus === 'sources';
+		const blind = focus === 'sources' && this.task.settings.blindInspector;
 		return [
 			`The task, in full:\n<task>\n${this.task.instruction}\n</task>`,
 			`The task has been worked on and these files are delivered, complete as far as is known:\n${files}`,
-			blind && `The maker's notes and checklist are in ${NOTES_DIR}. They are not a source. Open them only after your own check has run, to understand a difference.`,
+			blind && `The maker's notes and checklist are in ${NOTES_DIR}. They are not a source. They stay closed until your own check is written.`,
 			!blind && scripts && `Scripts that were written on the way (they may hold the mistakes you are looking for):\n${scripts}`,
 			!blind && notes && `Notes from the work, ${NOTES_DIR}/notes.md${notes.length > MAX_NOTES ? ' (the end of it)' : ''}. They are not a source:\n<notes>\n${notes.slice(-MAX_NOTES)}\n</notes>`,
 			!blind && `The checklist of the work is ${CHECKLIST}.`,
 		].filter(Boolean).join('\n\n');
+	}
+
+	private async inspectText(): Promise<string> {
+		const layout = await runScript<[string, string][]>(this.task.relay, 'layout', this.task.outputArguments());
+		return `Improvement round ${this.rounds}. ${INSPECTOR}${this.task.settings.blindInspector ? BLIND : INFORMED}${INSPECT}\n\nThe delivered files and their layout (their values are left out):\n${layout.map(([file, text]) => `- ${file}${text && `: ${text}`}`).join('\n')}\n\nYour next reply must call a tool.`;
 	}
 
 	private roundText(focus: Focus): string {
@@ -406,6 +508,7 @@ export async function improveSafely(improver: Improver, task: Task) {
 }
 
 export function watchForImprover(pi: ExtensionAPI, improver: Improver): void {
+	pi.on('tool_call', (event) => improver.beforeTool(event.toolName, event.input));
 	pi.on('tool_result', (event) => improver.sawTool(event.toolName, (event.input ?? {}) as {path?: unknown}));
 	pi.on('turn_end', (event) => {
 		const content: any[] = (event as {message?: any}).message?.content ?? [];

@@ -27,7 +27,15 @@ async function finished(env = {}, instruction = 'Write output/lines.csv and outp
   task.since = 1.5e9;
   const improver = new Improver(task);
   improver.sawReply('Final message one.', false);
-  return {task, improver, next: () => improveSafely(improver, task)};
+  const step = () => improveSafely(improver, task);
+  /** Most tests are about what follows the inspection, so an inspector that writes nothing is passed over. */
+  const next = async () => {
+    const reply = await step();
+    if (!/You are the inspector/.test(text(reply))) return reply;
+    const opened = await step();
+    return {...reply, entries: [...reply.entries.slice(0, -1), {...opened.entries[0], content: text(opened)}]};
+  };
+  return {task, improver, step, next};
 }
 const text = (r) => r?.entries?.at(-1)?.content ?? '';
 const csv = () => readFileSync(`${work}/output/lines.csv`, 'utf8');
@@ -207,7 +215,7 @@ rmSync(work, {recursive: true, force: true});
 const spoil = () => runScript(relay, 'spoil', t.task.outputArguments());
 t = await finished();
 r = await t.next();
-ok('the checker does not get the notes or scripts of the maker', !/<notes>|Scripts that were/.test(r.entries[0].summary) && /only after your own check has run/.test(r.entries[0].summary), r.entries[0].summary);
+ok('the checker does not get the notes or scripts of the maker', !/<notes>|Scripts that were/.test(r.entries[0].summary) && /closed until your own check is written/.test(r.entries[0].summary), r.entries[0].summary);
 mend(); check();
 let s = await spoil();
 ok('a check of every row holds up', s.runs > 3 && !s.uneven.length && !s.silent.length && s.loose.join().includes('size_in'), s);
@@ -220,6 +228,38 @@ r = await t.next();
 ok('the model is asked to mend its check once', /noticed in some rows but not in: P-2[\s\S]*passed whatever number was wrong: B/.test(text(r)), text(r));
 r = await t.next();
 ok('and the round is kept all the same', /round 2/.test(text(r)) && csv().includes('9.1'), text(r));
+// The inspector stays blind until its check is written.
+t = await finished();
+t.improver.sawTool('write', {path: `${work}/design.py`});
+r = await t.step();
+ok('the inspector sees the layout, not the values', /You are the inspector/.test(text(r)) && /columns: line, size_in, head_ft/.test(text(r)) && !/18\.2/.test(JSON.stringify(r)), text(r));
+const refused = (tool, input) => Boolean(t.improver.beforeTool(tool, input)?.block);
+for (const [tool, input, want] of [
+  ['bash', {command: 'cat spec.txt'}, false],
+  ['bash', {command: `grep head ${NOTES}/text/spec.txt.txt`}, false],
+  ['write', {path: `${NOTES}/check.py`, content: "open(sys.argv[1] + '/output/lines.csv')"}, false],
+  ['bash', {command: 'cat data/lines.csv outputs_old/x.csv'}, false],
+  ['bash', {command: 'cat output/lines.csv'}, true],
+  ['bash', {command: `cat > ${NOTES}/check.py <<'EOF'\nopen(sys.argv[1] + '/output/lines.csv')\nEOF\npython3 -m py_compile ${NOTES}/check.py`}, false],
+  ['bash', {command: `python3 ${NOTES}/check.py .`}, true],
+  ['bash', {command: 'cat output/*'}, true],
+  ['bash', {command: 'cd output && cat memo.md'}, true],
+  ['read', {path: `${work}/output/memo.md`}, true],
+  ['bash', {command: `python3 ${work}/design.py`}, true],
+]) ok(`${want ? 'closed' : 'open'}: ${JSON.stringify(input).replace(work, '')}`, refused(tool, input) === want);
+ok('a wrong refusal cannot stop the work', !refused('read', {path: `${work}/output/memo.md`}));
+check();
+r = await t.step();
+ok('then code runs the check and opens the files', /FAIL: P-1 \(18\.2\)/.test(text(r)) && /right by the project/.test(text(r)) && !refused('bash', {command: 'cat output/lines.csv'}), text(r));
+mend(); record([GOOD]);
+r = await t.step();
+ok('the corrected files are kept without another question', /round 2/.test(text(r)) && csv().includes('9.1'), text(r));
+
+t = await finished({PLE_BLIND: 'off'});
+writeFileSync(`${NOTES}/notes.md`, 'my reading of the rule');
+r = await t.step();
+ok('with the switch off the inspector may see everything', /my reading of the rule/.test(r.entries[0].summary) && /are open to you/.test(text(r)) && !refused('bash', {command: 'cat output/lines.csv'}), text(r));
+
 for (const [name, data] of [['a list', {lines: [{line: 'P-1', head: 9}, {line: 'P-2', head: 12}]}], ['a dictionary', {lines: {'P-1': {head: 9}, 'P-2': {head: 12}}}]]) {
   writeFileSync(`${work}/output/lines.json`, JSON.stringify(data));
   writeFileSync(`${NOTES}/check.py`, `import json, sys

@@ -40,6 +40,8 @@ export interface Settings {
 	draftReminder: boolean;
 	/** Rounds that improve the finished files, kept only if they hold up. */
 	improve: boolean;
+	/** The check by the sources is written before the checker may see the work. */
+	blindInspector: boolean;
 	maxRounds: number;
 	/** Every version goes to the run log at the end, so that each round can be graded. */
 	keepVersions: boolean;
@@ -86,6 +88,7 @@ export function readSettings(env: Env = process.env): Settings {
 		writeCheck: on('PLE_WRITECHECK'),
 		draftReminder: on('PLE_DRAFT'),
 		improve: on('PLE_IMPROVE'),
+		blindInspector: on('PLE_BLIND'),
 		maxRounds: count(env.PLE_IMPROVE_ROUNDS, 6),
 		keepVersions: on('PLE_KEEP_VERSIONS'),
 		wrapUp: on('PLE_WRAPUP'),

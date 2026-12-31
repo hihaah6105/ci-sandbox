@@ -293,7 +293,7 @@ jobs:
               "cases": "PLE_CASES", "checklist": "PLE_CHECKLIST", "opened": "PLE_OPENED", "handover": "PLE_HAND",
               "values": "PLE_TRACE", "consistency": "PLE_CONSIST", "final": "PLE_FINAL", "write_check": "PLE_WRITECHECK",
               "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME", "improve": "PLE_IMPROVE",
-              "wrap_up": "PLE_WRAPUP"}
+              "wrap_up": "PLE_WRAPUP", "blind": "PLE_BLIND"}
           off = [p for p in re.split(r"[,\s]+", off.strip()) if p]
           if off == ["all"]:
             off = list(SWITCHES)
