@@ -13,6 +13,7 @@ import threading
 import time
 
 SEEN, SCRIPT = [], []
+QUOTA = "quota"  # the answer of our gateway at the cost limit
 LOST = "lost"  # a reply that ends in a server error
 
 
@@ -27,9 +28,9 @@ class Model(http.server.BaseHTTPRequestHandler):
   def do_POST(self):
     SEEN.append(json.dumps(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]))
     step = SCRIPT.pop(0) if SCRIPT else "Nothing more to do."
-    if step == LOST:
-      body = b'{"error": {"message": "Incomplete JSON segment at the end"}}'
-      self.send_response(400)
+    if step in (LOST, QUOTA):
+      body = b'{"error": {"message": "Incomplete JSON segment at the end"}}' if step == LOST else b'{"error": {"message": "per day limit: the cost limit"}}'
+      self.send_response(400 if step == LOST else 429)
       self.send_header("Content-Type", "application/json")
       self.send_header("Content-Length", str(len(body)))
       self.end_headers()

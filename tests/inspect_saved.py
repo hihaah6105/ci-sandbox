@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from stand_ins import SCRIPT, SEEN, Session, serve  # noqa: E402
+from stand_ins import QUOTA, SCRIPT, SEEN, Session, serve  # noqa: E402
 
 fails = 0
 ASK = "Write output/lines.csv with the head loss of each line."
@@ -92,6 +92,11 @@ ok("5 there is a verdict for each item", told["blind"] is True and told["checks"
 ok("6 it ends there, and the design is as it was", len(SEEN) == 5 and "18.2" in (work / "output/lines.csv").read_text() and " failed:" not in logs, (len(SEEN), logs))
 ok("7 blind: no trace of the maker is in the container", not pathlib.Path("/tmp/ple_notes/maker").exists())
 ok("8 the rules and the check are kept", "15 ft" in (top / "out/inspector.md").read_text() and (top / "out/check.py").read_text() == CHECK, run)
+logs = inspect(True, [rules, write, QUOTA, QUOTA, QUOTA])
+(top / "log.txt").write_text(logs)
+subprocess.run([sys.executable, str(ROOT / "tools/inspect_saved.py"), "--results", str(top / "log.txt"), str(top / "cut")], check=True, capture_output=True)
+told = json.loads((top / "cut/verdicts.json").read_text())
+ok("8b stopped at the cost limit after the check is written: the verdict is still there", told["cut"] is True and len(told["checks"]["verdicts"]) == 2 and (top / "cut/check.py").read_text() == CHECK, logs)
 logs = inspect(False, [("read", {"path": "output/lines.csv"}), rules, write, "Both are written."])
 ok("9 informed: the work of the maker is shown and open", "about 20 ft" in SEEN[0] and "I took 20 ft" in SEEN[0]
    and "$ python3 calc.py" in pathlib.Path("/tmp/ple_notes/maker/commands.txt").read_text() and "design.py" in SEEN[0] and "18.2" in SEEN[1] and " failed:" not in logs and "PLE_INSPECTION_FILE verdicts.json" in logs, logs)

@@ -28,7 +28,7 @@ def check(name, ok, more=""):
 
 
 def step(name, temp, env=(), **given):
-  values = {"shared_cost": "10", "config": "submission.helium.yaml", "max_cost": "1.00"} | given
+  values = {"inspect_run": "", "regrade_run": "", "grade_rounds": "on", "shared_cost": "10", "config": "submission.helium.yaml", "max_cost": "1.00"} | given
   text = steps[name]["run"].replace("${{ inputs.grade_rounds == 'on' && '2.00' || '0.50' }}", "0.50")
   text = re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda m: values[m[1]], text)
   (temp / "env").write_text("")

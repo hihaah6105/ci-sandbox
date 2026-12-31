@@ -94,7 +94,7 @@ check("the kit's reach test works", code == 200 and SEEN[-1][2]["reasoning_effor
 meter, url = start(max_cost=COST * 1.5)
 codes = [post(url + PATH, ASK)[0] for _ in range(4)]
 check("past the cost limit nothing more is sent", codes == [200, 200, 429, 429] and len(SEEN) == 2, codes)
-meter, url = start(max_cost=COST * 1.2, strict=True)
+meter, url = start(max_cost=COST * 1.01, strict=True)
 codes = [post(url + PATH, ASK)[0] for _ in range(2)]
 check("strict: a call that could cross the limit is not sent", codes == [200, 429] and len(SEEN) == 1 and meter.cost < meter.max_cost and abs(meter.held) < 1e-9, (codes, meter.held))
 long = {"contents": [{"parts": [{"text": "x" * 1_200_000}]}], "generationConfig": {"maxOutputTokens": 65536}}
@@ -105,6 +105,10 @@ new = gateway.worst_cost(ASK, price, (size, 330_000))[0]
 check("strict: what the last call sent counts as cached, a new start as fresh", fresh > 1.09 and .5 < again < .53 and .49 < new < .5, (fresh, again, new))
 check("strict: a call remembers its real input", meter.last[1] == 1_000_000, meter.last)
 picture = {"contents": [{"parts": [{"inlineData": {"mimeType": "image/png", "data": "A" * 3_000_000}}]}], "generationConfig": {"maxOutputTokens": 1000}}
+short = gateway.shorten(long, price, (size, 330_000), .20)
+room = short["generationConfig"]["maxOutputTokens"]
+check("strict: with little left a shorter reply is allowed", 20_000 < room < 26_000 and gateway.worst_cost(short, price, (size, 330_000))[0] <= .20, room)
+check("strict: too little for a useful reply changes nothing, and the call is refused", gateway.shorten(long, price, (size, 330_000), .05) is long)
 check("strict: a picture counts as a picture, not as text", gateway.worst_cost(picture, [1, 1, 1])[0] < .007, gateway.worst_cost(picture, [1, 1, 1]))
 meter, url = start(minutes=1)
 post(url + PATH, ASK); meter.first -= 61

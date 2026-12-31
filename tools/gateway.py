@@ -21,10 +21,10 @@ It also stops the spending. The entry must run exactly as submitted, so our cost
 and time limits cannot be written into it; they are kept here instead. Past
 either limit every call gets a "per day limit" error, which our harness already
 treats as final. The call that crosses the limit is finished, so the bill can end
-a little above it. With --strict a call that could cross the limit with the longest
-reply it allows is refused before it is sent. That counts what the last call already
-sent as cached, so one lost cache can still cross the limit, by about
-0.45 dollars at 300,000 tokens on Helium; tools/shared_limit.py keeps that back.
+a little above it. With --strict a call may only ask for as long a reply as the rest
+of the money pays for, and is refused if that is too short to be of use. This counts
+what the last call sent as cached, so one lost cache can still cross the limit, by
+about 0.45 dollars at 300,000 tokens on Helium; tools/shared_limit.py keeps that back.
 
 With --flex each agent call first asks for Google's Flex tier, which costs half and
 may wait minutes in a queue. A call that is refused, or has not started to answer in
@@ -63,6 +63,7 @@ STOP = "PLE_GATEWAY {} reached. This works like a per day limit: do not retry."
 # Node gives up on a reply that has not started after 300 s, so stay below that.
 FLEX_WAIT, FLEX_TRIES, FLEX_PRICE = 240, 3, 0.5
 MAX_REPLY = 65_536  # tokens, where a request sets no limit
+MIN_REPLY = 8_000  # tokens, thinking included; a shorter limit would only cut the work off
 PICTURE_TOKENS = 5_000  # more than a picture or a PDF page costs
 RETRY = (500, 502, 503, 504)
 
@@ -164,6 +165,21 @@ def worst_cost(body: dict, price, last=(0, 0)) -> tuple[float, int]:
   else:
     sent = (text / 3 + pictures * PICTURE_TOKENS) * price[0]
   return (sent + longest * price[2]) / 1e6, text
+
+
+def shorten(body: dict, price, last, left: float) -> dict:
+  """Allows only as long a reply as `left` dollars can pay, if that is still a useful one.
+
+  Two runs ended with money unspent, because the longest reply costs half a dollar
+  and hardly any reply is that long.
+  """
+  config = body.get("generationConfig") or {}
+  longest = config.get("maxOutputTokens") or MAX_REPLY
+  over = worst_cost(body, price, last)[0] - left
+  room = int(longest - over * 1e6 / price[2])
+  if MIN_REPLY <= room < longest:
+    return {**body, "generationConfig": {**config, "maxOutputTokens": room}}
+  return body
 
 
 class Meter:
@@ -277,6 +293,8 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       found = server_tools(data)
       if found:
         return self.refuse(400, f"no web access through the model: remove {', '.join(found)}")
+      if meter.strict and is_native:
+        data = shorten(data, meter.price, meter.last, meter.max_cost - meter.cost - meter.held)
       worst, size = worst_cost(data, meter.price, meter.last) if meter.strict else (0.0, 0)
       why = meter.stop(bool(is_native), worst)
       if why:

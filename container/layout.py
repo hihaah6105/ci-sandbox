@@ -32,12 +32,13 @@ def sheets(path):
     import openpyxl
     book = openpyxl.load_workbook(path, read_only=True)
     for sheet in book:
-        heads = []
+        best, head = [], ""
         for number, row in enumerate(sheet.iter_rows(max_row=12, max_col=40, values_only=True), 1):
-            words = [str(v)[:40] for v in row if isinstance(v, str) and not re.search(r"\d|^=", v)]
-            if len(words) > 1:
-                heads.append(f"row {number}: {', '.join(words)}")
-        yield f"sheet {sheet.title}: {'; '.join(heads[:3]) or 'no header row found'}"
+            words = [v[:40] for v in row if isinstance(v, str) and re.search(r"[^\W\d]", v) and not v.startswith("=")]
+            # The first of the fullest rows. The rows below it hold results.
+            if len(words) > max(len(best), 1):
+                best, head = words, f"row {number}: {', '.join(words)}"
+        yield f"sheet {sheet.title}: {head or 'no header row found'}"
 
 
 def layout(shown, path):

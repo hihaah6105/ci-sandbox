@@ -92,13 +92,15 @@ def results(log, out):
   """Writes the inspector's verdicts, check and rules from the log of the run to `out`."""
   found = {}
   for name, i, n, piece in re.findall(r"PLE_INSPECTION_FILE (\S+) (\d+)/(\d+) ([\w+/=]+)", pathlib.Path(log).read_text(encoding="utf8", errors="replace")):
-    found.setdefault((name, int(n)), {})[int(i)] = piece
+    if int(i) == 1:  # a later copy of the same file replaces the earlier one
+      found[name] = (int(n), {})
+    found.setdefault(name, (int(n), {}))[1][int(i)] = piece
   pathlib.Path(out).mkdir(parents=True, exist_ok=True)
-  for (name, n), pieces in found.items():
+  for name, (n, pieces) in found.items():
     if len(pieces) != n:
       sys.exit(f"{name}: {n - len(pieces)} of {n} pieces are missing")
     (pathlib.Path(out) / name).write_bytes(base64.b64decode("".join(pieces[i] for i in sorted(pieces))))
-  return sorted(name for name, _ in found)
+  return sorted(found)
 
 
 if __name__ == "__main__":
