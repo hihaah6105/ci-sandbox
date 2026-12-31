@@ -13,6 +13,8 @@
  *      lost or broke a file, made the files contradict each other, names no source
  *      that can be found again, or fails a check that the best version passes
  *      (container/recheck.py). The model gets one chance to mend that.
+ *   5. In a round about the sources the check itself is tested: code puts wrong
+ *      numbers into copies of the files and sees what goes unnoticed (container/spoil.py).
  * It ends when a check by the sources finds nothing more, after two undone rounds,
  * when the rounds have cost as much as the work before them, or when time is short.
  *
@@ -61,6 +63,7 @@ export const hasGoal = (text: string): boolean => GOAL.test(text);
 const QUESTIONS: Record<Focus, string> = {
 	sources:
 		`Question of this round: is every result right by the project's own sources?\n` +
+		`Work in this order, so that you do not take over the maker's reading: the rules, then the check, then the results. Until the check has run, open the delivered files only to see their layout (names, columns, units), and do not open the maker's notes or scripts.\n` +
 		`1. From the instruction and the project documents, list the requirements that decide a result. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere.\n` +
 		`2. Write ${CHECK}, a new script that works each of these out again from the original project files. Do not import, copy or read limits, factors or results from scripts, registers or notes you made before: take each from its source. ` +
 		`The script gets one argument, a folder, and reads the delivered files from that folder only, under the names listed above. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds. ` +
@@ -101,6 +104,17 @@ export interface Rechecked {
 	broke: [string, string][];
 	failing: [string, string][];
 }
+/** What went unnoticed when code put wrong numbers into copies of the files. */
+export interface Spoiled {
+	runs: number;
+	whole: boolean;
+	/** Columns whose values are checked in some rows only, with the rows that are not. */
+	uneven: [string, string[]][];
+	/** Checks that no wrong number could turn to FAIL. */
+	silent: string[];
+	/** Columns that no check looks at. Many only describe, so they are no fault. */
+	loose: string[];
+}
 export interface Compared {
 	changed: string[];
 	added: string[];
@@ -121,6 +135,17 @@ export function checkFaults(tests: Rechecked): string[] {
 	if (tests.error) return [`${CHECK} gave no result on the delivered files: ${tests.error}.`];
 	if (tests.blind) return [`${CHECK} prints the same for an empty folder: it does not read the delivered files from its argument.`];
 	return tests.failing.length ? [`${CHECK} still fails: ${lines(tests.failing)}. Correct the files, or the check if the source shows that it is wrong, or say in the files that this is not met.`] : [];
+}
+
+/** Where the check says PASS whatever the files say. */
+export function spoiledFaults(found: Spoiled): string[] {
+	const out = [
+		...found.uneven.map(([column, rows]) => `In ${column}, a wrong number is noticed in some rows but not in: ${rows.join(', ')}.`),
+		...(found.silent.length ? [`These checks passed whatever number was wrong: ${found.silent.join(', ')}. (Only numbers in CSV and JSON files were changed. A check of something else can be right.)`] : []),
+	];
+	if (!out.length) return [];
+	if (found.loose.length) out.push(`No check looks at ${found.loose.join('; ')}. That is fine if no requirement applies to them.`);
+	return [`Wrong numbers were put into copies of the files to test ${CHECK}. ${out.join(' ')} Make it cover what a requirement applies to, run it again on the delivered files, and correct what it then finds.`];
 }
 
 /** What is wrong with a round. `serious` faults undo it; the others are only worth asking about. */
@@ -216,6 +241,19 @@ export class Improver {
 		}
 	}
 
+	/** Tests the new check itself. Only worth its time while the model can still be asked. */
+	private async spoil(tests: Rechecked): Promise<string[]> {
+		if (!tests.checks || tests.blind) return [];
+		try {
+			const found = await runScript<Spoiled>(this.task.relay, 'spoil', this.task.outputArguments());
+			log('PLE_SPOIL', {round: this.rounds, ...found});
+			return spoiledFaults(found);
+		} catch (err) {
+			logFailure('PLE_SPOIL', err);
+			return [];
+		}
+	}
+
 	/** The check of a finished round about the sources runs again in all later rounds. */
 	private async freeze(focus: Focus, tests?: Rechecked): Promise<void> {
 		if (focus === 'sources' && tests?.checks && !tests.blind) await runScript(this.task.relay, 'recheck', {action: 'freeze'});
@@ -240,6 +278,7 @@ export class Improver {
 		// Only files with values need a script; a memo may be checked by reading.
 		const owed = focus === 'sources' && tests && (tests.written || this.names.some((f) => DATA.test(f))) ? checkFaults(tests) : [];
 		const mayAsk = !this.mended && this.task.spent.share() < MEND_BELOW;
+		if (focus === 'sources' && tests && mayAsk) owed.push(...(await this.spoil(tests)));
 		if (!changed) {
 			if (owed.length && mayAsk) {
 				this.mended = true;
@@ -304,7 +343,7 @@ export class Improver {
 		log('PLE_IMPROVE', {round: this.rounds, focus, result: 'started', used: this.used()});
 		return {
 			entries: [
-				{type: 'compaction' as const, summary: await this.cleanPage(), firstKeptEntryId: null},
+				{type: 'compaction' as const, summary: await this.cleanPage(focus), firstKeptEntryId: null},
 				message('ple-improve', this.roundText(focus)),
 			],
 			continue: true,
@@ -315,17 +354,23 @@ export class Improver {
 		return round(this.task.spent.share());
 	}
 
-	/** All that a round starts from. The project documents are still in the system prompt. */
-	private async cleanPage(): Promise<string> {
+	/**
+	 * All that a round starts from. The project documents are still in the system
+	 * prompt. A round about the sources does not get the maker's reasoning, because
+	 * a check that starts from it repeats its mistakes.
+	 */
+	private async cleanPage(focus: Focus): Promise<string> {
 		const notes = (await readText(this.task.relay, `${NOTES_DIR}/notes.md`).catch(() => '')).trim();
 		const files = this.names.slice(0, MAX_FILES_LISTED).map((f) => `- ${f}`).join('\n');
 		const scripts = [...this.scripts].slice(-20).map((f) => `- ${f}`).join('\n');
+		const blind = focus === 'sources';
 		return [
 			`The task, in full:\n<task>\n${this.task.instruction}\n</task>`,
 			`The task has been worked on and these files are delivered, complete as far as is known:\n${files}`,
-			scripts && `Scripts that were written on the way (they may hold the mistakes you are looking for):\n${scripts}`,
-			notes && `Notes from the work, ${NOTES_DIR}/notes.md${notes.length > MAX_NOTES ? ' (the end of it)' : ''}. They are not a source:\n<notes>\n${notes.slice(-MAX_NOTES)}\n</notes>`,
-			`The checklist of the work is ${CHECKLIST}.`,
+			blind && `The maker's notes and checklist are in ${NOTES_DIR}. They are not a source. Open them only after your own check has run, to understand a difference.`,
+			!blind && scripts && `Scripts that were written on the way (they may hold the mistakes you are looking for):\n${scripts}`,
+			!blind && notes && `Notes from the work, ${NOTES_DIR}/notes.md${notes.length > MAX_NOTES ? ' (the end of it)' : ''}. They are not a source:\n<notes>\n${notes.slice(-MAX_NOTES)}\n</notes>`,
+			!blind && `The checklist of the work is ${CHECKLIST}.`,
 		].filter(Boolean).join('\n\n');
 	}
 

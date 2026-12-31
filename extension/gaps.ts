@@ -23,7 +23,8 @@ What the reader needs to be able to trust (when the task asks for a memo, review
 export const CHECKING =
 	`- Cover every item: apply each limit to every element, row and case it covers, and print how many were checked out of how many there are. Never skip an item because it was designed by another method: a limit that a source states holds for it too, unless a source exempts it.\n` +
 	`- Test a rule that can void the whole result a second time by a different method, such as another formula or library, reading the delivered file and not your own model of it. If the two disagree, find out why before you rely on either.\n` +
-	`- Leave room: others will calculate with their own tools and rounding. Do not design into a stated tolerance, or to within about 2% of a limit, when a slightly larger size or gap removes the doubt. Where a source fixes the value, or the goal truly needs that room, keep it and say so.`;
+	`- Leave room: others will calculate with their own tools and rounding. Do not design into a stated tolerance, or to within about 2% of a limit, when a slightly larger size or gap removes the doubt. Where a source fixes the value, or the goal truly needs that room, keep it and say so.\n` +
+	`- If a rule, limit or tolerance can be read in two ways, meet the stricter reading unless that breaks another rule, and say which one you used.`;
 
 /**
  * One design failed in its own least favourable case. Code cannot see a case that

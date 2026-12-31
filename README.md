@@ -26,8 +26,9 @@ files with the instruction, the project files, the tool log or each other.
    round: are the results right by the sources, can the design goal be met better,
    does the reader get what was asked for. After any change the sources are checked
    again. In a round about the sources the model writes a script that works the
-   requirements out again. Code runs it on the files from before and after the
-   round, and keeps it for all later rounds. A round is undone if a check that
+   requirements out again, before it sees the notes of the earlier work. Code runs it
+   on the files from before and after the round, tests it with wrong numbers in copies
+   of the files, and keeps it for all later rounds. A round is undone if a check that
    passed now fails, if it loses or breaks a file, makes files contradict each
    other, or names no source that code can find again. The rounds end when the
    sources give nothing more to change, after two undone rounds, after six rounds,
@@ -65,7 +66,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
-| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py` | The improvement rounds. Needs `checklist`. |
+| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `spoil.py` | The improvement rounds. Needs `checklist`. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
 | `write_check` | `PLE_WRITECHECK` | `write_check.ts`, `check_written.py`, `file_faults.py` | Broken, empty or misplaced files, reported on the write itself. |
 | `draft` | `PLE_DRAFT` | `write_check.ts`, `draft_status.py` | One reminder if no draft exists after a third of the time. |

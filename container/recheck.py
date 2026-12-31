@@ -29,7 +29,7 @@ CHECK = common.NOTES + "/check.py"
 FROZEN = os.path.join(versions.STATE, "checks")
 SECONDS = 30  # for one run of one script
 MAX_FROZEN = 3  # the newest; every script runs twice in at most three pairs
-LINE = re.compile(r"^\W*([^|\n]{1,100}?)\s*\|\s*\W*(PASS|FAIL)(?:ED)?\b\W*(.*)$", re.M | re.I)
+LINE = re.compile(r"^[^\w\n]*([^|\n]{1,100}?)[^\S\n]*\|[^\w\n]*(PASS|FAIL)(?:ED)?\b[^\w\n]*(.*)$", re.M | re.I)
 
 
 def lay_out(name, files):

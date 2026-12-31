@@ -203,4 +203,31 @@ await t.next(); mend(); record([GOOD]); check(); await t.next();
 const history = readFileSync('/tmp/ple_harness/versions/history/index.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 ok('42 both versions are kept for grading', history.length === 2 && history[0].message === 'Final message one.' && /round 1, sources, kept/.test(history[1].label), history);
 rmSync(work, {recursive: true, force: true});
+// The check itself is tested with wrong numbers in copies of the files.
+const spoil = () => runScript(relay, 'spoil', t.task.outputArguments());
+t = await finished();
+r = await t.next();
+ok('the checker does not get the notes or scripts of the maker', !/<notes>|Scripts that were/.test(r.entries[0].summary) && /only after your own check has run/.test(r.entries[0].summary), r.entries[0].summary);
+mend(); check();
+let s = await spoil();
+ok('a check of every row holds up', s.runs > 3 && !s.uneven.length && !s.silent.length && s.loose.join().includes('size_in'), s);
+check("print('A |', 'PASS' if rows['P-1'] <= 15 else 'FAIL', '|')\nprint('B | PASS | fine')");
+s = await spoil();
+ok('a skipped row and an empty check are found', s.uneven[0][1].join() === 'P-2' && s.silent.join() === 'B', s);
+ok('the delivered files are not touched', csv().includes('P-1,8,9.1'));
+record([GOOD]);
+r = await t.next();
+ok('the model is asked to mend its check once', /noticed in some rows but not in: P-2[\s\S]*passed whatever number was wrong: B/.test(text(r)), text(r));
+r = await t.next();
+ok('and the round is kept all the same', /round 2/.test(text(r)) && csv().includes('9.1'), text(r));
+for (const [name, data] of [['a list', {lines: [{line: 'P-1', head: 9}, {line: 'P-2', head: 12}]}], ['a dictionary', {lines: {'P-1': {head: 9}, 'P-2': {head: 12}}}]]) {
+  writeFileSync(`${work}/output/lines.json`, JSON.stringify(data));
+  writeFileSync(`${NOTES}/check.py`, `import json, sys
+d = json.load(open(sys.argv[1] + '/output/lines.json'))['lines']
+v = (d[0] if isinstance(d, list) else d['P-1'])['head']
+print('A |', 'PASS' if v <= 15 else 'FAIL', '|', v)`);
+  s = await spoil();
+  ok(`JSON with ${name} of items works too`, s.uneven.length === 1 && s.uneven[0][1].join() === 'P-2', s);
+}
+
 finish();
