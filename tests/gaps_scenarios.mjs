@@ -29,6 +29,8 @@ ok('3 a rule that runs over a page break stays whole', /shall keep the valve clo
 
 const sign = async (t) => { writeFileSync(base + '/m.md', t); return (await signatureProblems(makeTask(base, {}, {outputs: {required: [], paths: [base + '/m.md'], bare: []}}))).join(); };
 ok('4 a typed signature is found', /\/s\/ J\. Doe/.test(await sign('Checked by: /s/ J. Doe, PE')) && /concurred/.test(await sign('J. Doe reviewed and concurred on 3 May.')) && /Signature check/.test(await sign('Signature: Jane Doe')));
+ok('4a a heading over a blank signature block is not a signature', await sign('Reviewed and approved for issue\n\nName: ____________\nSignature: ____________') === '');
+ok('4b a name over a blank line still is', /\/s\//.test(await sign('/s/ J. Doe\n\nReviewer: ____________')));
 r = await sign('Signature: ____________\nSignature: pending\n| Signature | |\nThe memo must be reviewed and approved before use.\nSignature: [open]');
 ok('5 an open line is not', r === '', r);
 

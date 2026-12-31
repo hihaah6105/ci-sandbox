@@ -11,14 +11,19 @@ OPEN = re.compile(
     r"pending|to be (signed|completed|reviewed)|not (yet )?(signed|reviewed)|unsigned|awaiting|required|_{3,}"
     r"|\bopen\b|before|must be|shall be|once|until", re.I)
 
+BLOCK = 7  # lines
+
 
 def main():
     out, seen = [], set()
     for name, path in common.deliverables(common.arguments()):
         if not re.search(r"\.(docx|pdf|md|txt|html|pptx)$", path, re.I):
             continue
-        for line in common.text_of(path).splitlines():
-            if len(line) < 400 and SIGNED.search(line) and not OPEN.search(line):
+        lines = common.text_of(path).splitlines()
+        for i, line in enumerate(lines):
+            # A heading over a signature block that is still blank.
+            blank = "___" in "".join(lines[i + 1:i + 1 + BLOCK]) and not re.search(r"/s/|:", line)
+            if len(line) < 400 and SIGNED.search(line) and not OPEN.search(line) and not blank:
                 line = re.sub(r"\s+", " ", line).strip()[:200]
                 if line not in seen:  # the same memo often exists in two formats
                     seen.add(line)

@@ -14,6 +14,7 @@
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {NOTES_DIR, log, logFailure, readText, runScript} from './bridge.ts';
 import {CHECKLIST, type Item, WORKING_METHOD, openItems, parseChecklist, quoteProblems, shapeProblems, uncovered, unreadKeys, wasRead} from './checklist.ts';
+import {citationProblems} from './citations.ts';
 import {consistencyProblems} from './consistency.ts';
 import {signatureProblems} from './gaps.ts';
 import {Improver, improveSafely, watchForImprover} from './improve.ts';
@@ -151,6 +152,7 @@ class StopCheck {
 		if (items) problems.push(...(await this.checklistProblems(items)));
 		else problems.push({kind: 'exists', text: `${error} Write it now, covering everything the instruction asks for, then do the open items.`});
 		problems.push(...(await consistencyProblems(this.task)).map(problem('agree')));
+		problems.push(...(await citationProblems(this.task, !this.contentsChecked)).map(problem('sources')));
 		let texts = '';
 		if (!this.contentsChecked) {
 			this.contentsChecked = true;

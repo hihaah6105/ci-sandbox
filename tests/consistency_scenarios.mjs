@@ -80,6 +80,17 @@ ok('E20b sizes with units ("350 kcmil") match in drawing and table', m === '', m
 m = await run({'out_a.csv': 'circuit,size\nB-1,12\nB-2,10\n', 'out_b.csv': 'circuit,size\nB-1,14\nB-2,12\n'});
 ok('E20 two-row tables are too small to judge (no report)', m === '', m);
 
+// False alarms seen on saved designs.
+const parts = 'item,code,cost\nC-1,DIG,10\nC-1,PIPE,30\nC-2,DIG,15\nC-2,PIPE,40\nC-3,DIG,5\nC-3,PIPE,20\n';
+m = await run({'summary.csv': 'item,cost\nC-1,40\nC-2,55\nC-3,25\n', 'takeoff.csv': parts});
+ok('E23 a total and its parts are not a contradiction', m === '', m);
+m = await run({'summary.csv': 'item,size\nC-1,4\nC-2,6\nC-3,8\n', 'takeoff.csv': 'item,code,size\nC-1,DIG,4\nC-1,PIPE,4\nC-2,DIG,5\nC-2,PIPE,5\nC-3,DIG,8\nC-3,PIPE,8\n'});
+ok('E24 ... but one fact repeated on several rows is still compared', /disagree on size for 1 of 3/.test(m), m);
+m = await run({'sequence.csv': 'activity_id,start_day,finish_day,crew,gang_id\nA1,0,2,concrete,G1\nA2,0,2,concrete,G2\nA3,2,3,rebar,G1\n'});
+ok('E25 two gangs of one trade may work at once', m === '', m);
+m = await run({'sequence.csv': 'activity_id,start_day,finish_day,crew,gang_id\nA1,0,2,concrete,G1\nA2,1,2,concrete,G1\nA3,2,3,rebar,G1\n'});
+ok('E26 ... but one gang may not', /books the same/.test(m), m);
+
 // Through the stop check.
 const wd = task({'flush_plan.csv': plan, 'schedule.csv': sched});
 const agent = makeAgent((pi) => registerStopCheck(pi, makeTask(wd)));

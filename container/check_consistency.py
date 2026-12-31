@@ -160,6 +160,12 @@ def keyed(cols, rows, key):
             out.setdefault(k, []).append(r)
     return out
 
+def breakdown(rows_of, i, keys):
+    """Do most keys have several different numbers here? Then they are parts of a total, not one fact."""
+    several = [{r[i].strip() for r in rows_of[k] if i < len(r)} - {""} for k in keys if len(rows_of[k]) > 1]
+    parts = [v for v in several if len(v) > 1 and all(num(x) is not None for x in v)]
+    return len(parts) > 0.5 * len(keys)
+
 def compare_tables(tables):
     probs = []
     for i in range(len(tables)):
@@ -224,6 +230,8 @@ def compare_tables(tables):
                 if col in key:
                     continue
                 a, b = c1.index(col), c2.index(col)
+                if breakdown(k1, a, common) or breakdown(k2, b, common):
+                    continue
                 diff = []
                 for k in sorted(common):
                     v1 = {(r[a] if a < len(r) else "").strip() for r in k1[k]}
@@ -287,7 +295,8 @@ def compare_drawings(tables, drawings):
                              (dname, len(hit), tname, len(bad), k, ", ".join(m)))
     return probs
 
-RES = re.compile(r"(crew|skid|equipment|equip|resource|unit|rig|team|pump|asset|truck|crane|operator|vehicle)(_?id)?$")
+RES = re.compile(r"(crew|gang|skid|equipment|equip|resource|unit|rig|team|pump|asset|truck|crane|operator|vehicle)(_?id)?$")
+UNIT_NAME = re.compile(r"\d|(?<![A-Za-z])[A-Z](?![A-Za-z])")  # CREW1, PUMP-2, Crew A
 START = re.compile(r"^(start|begin|from)(_|$)|_start(_|$)|^es(_|$)")
 END = re.compile(r"^(end|finish|to|until)(_|$)|_(end|finish)(_|$)|^ef(_|$)")
 DUR = re.compile(r"^(duration|dur)(_|$)")
@@ -312,6 +321,7 @@ def overlaps(tables):
         d = next((i for i, c in enumerate(cols) if DUR.search(c)), None)
         if s is None or (e is None and d is None):
             continue
+        others = [i for i, c in enumerate(cols) if RES.search(c) and i not in (s, e, d)]
         label = next((i for i, c in enumerate(cols) if re.search(r"(activity|task|step|id)$", c)), 0)
         for ri, rc in enumerate(cols):
             if not RES.search(rc) or ri in (s, e, d):
@@ -328,6 +338,8 @@ def overlaps(tables):
                     res = res.strip()
                     if not res or res.lower() in ("none", "n/a", "na", "-", "--", "tbd", "0", "self", "all"):
                         continue
+                    if not UNIT_NAME.search(res):  # "concrete" is a trade; its gang or crew is in another column
+                        res = " ".join([res] + [r[i].strip() for i in others if i != ri and i < len(r)])
                     book.setdefault(res, []).append((a, b, r[label] if label < len(r) else "?"))
             clash = []
             for res, iv in book.items():
