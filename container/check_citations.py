@@ -24,7 +24,7 @@ REGISTER = re.compile(r"regist|requirement|constraint|compliance", re.I)
 # 4.2, 3.7.9, UG-27, C4, 5(b); at the start of a line it names the clause that follows.
 LABEL = r"(?:[A-Z]{1,4}[-.]?)?\d+(?:[.-]\d+)*[A-Za-z]?"
 OPENING = re.compile(r"^[\s#*|>-]*(?:(?:section|clause|article|paragraph|part|note|rule|cl\.?|§)\s*)?(%s)(?:[.):]|\s|\|)" % LABEL, re.I)
-DOTTED = re.compile(r"(?<![\w.])\d+(?:\.\d+)+(?![\w.]*\d)")
+DOTTED = re.compile(r"(?<!\w)(?<!\.)\d+(?:\.\d+)+(?!(?:\w|\.)*\d)")
 HEADING_UNIT = re.compile(r"^\s*(?:mm|cm|m|km|in|ft|kg|lb|kn|kpa|mpa|psi|kw|kv|v|a|hp|hz|days?|hours?|h|min|s|%)\b", re.I)
 MOST = 40  # uncited rules shown
 MOST_OF_ONE = 8  # from one document, while others wait
@@ -72,7 +72,8 @@ def rules_of(text):
 
 def project_documents():
     """[{name, keys, text}] of the documents in force that hold text."""
-    flags = {r["path"]: r.get("flag") or "" for r in common.read_json(common.NOTES + "/inventory.json", [])}
+    inventory = common.read_json(common.NOTES + "/inventory.json", [])
+    flags = dict((r["path"], r.get("flag") or "") for r in inventory)
     out = []
     for root, _, files in sorted(os.walk(common.TEXT)):
         for f in sorted(files):
@@ -97,7 +98,7 @@ def rows_by_document(documents, found):
 def covered(clause, sentence, rows):
     """Does one of the document's rows hold the clause or, if none is known, the number?"""
     want = numbers(sentence[len(clause):] if sentence.startswith(clause) else sentence)
-    token = re.compile(r"(?<![\w.])%s(?!\w|\.\d)" % re.escape(clause), re.I) if clause else None
+    token = re.compile(r"(?<!\w)(?<!\.)%s(?!\w|\.\d)" % re.escape(clause), re.I) if clause else None
     for _, cited, _, text in rows:
         has = numbers(text)
         same = any(abs(h - w) <= 1e-3 * abs(w) for w in want for h in has)
@@ -120,7 +121,8 @@ def uncited(documents, rows, fits):
     out, seen = [], set()
     for turn in range(0, MOST, MOST_OF_ONE):
         for _, name, found in waiting:
-            for clause, sentence in found[turn:turn + MOST_OF_ONE]:
+            batch = found[turn:turn + MOST_OF_ONE]
+            for clause, sentence in batch:
                 if plain(sentence) not in seen and len(out) < MOST:
                     seen.add(plain(sentence))
                     out.append([name, clause, sentence[:SHOW]])

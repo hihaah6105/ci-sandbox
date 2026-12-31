@@ -60,10 +60,25 @@ mend(); record([GOOD]); check();
 r = await t.next();
 ok('3 a supported change is kept and the next question asked', /round 2.*[\s\S]*does the reader get/.test(text(r)) && csv().includes('9.1'), text(r));
 r = await t.next();
-ok('4 after a change the files are checked by the sources again', /round 3[\s\S]*right by the project/.test(text(r)), text(r));
-check();
-r = await t.next();
-ok('5 it ends when that check changes nothing', r === undefined && csv().includes('9.1'), text(r));
+ok('4 it ends without another inspection, because its own checks pass', r === undefined && csv().includes('9.1'), text(r));
+{
+  const u = await finished();
+  await u.next(); mend(); record([GOOD]);
+  await u.next(); // asked for the check
+  await u.next();
+  r = await u.next();
+  ok('5 without a check that ran, the changed files are inspected again', /round 3[\s\S]*right by the project/.test(text(r)), text(r));
+  const v = await finished();
+  v.task.instruction += ' Minimise the installed cost.';
+  await v.next(); check(); await v.next();
+  r = await v.next();
+  ok('5a no work on the goal while a rule is broken', /round 2[\s\S]*does the reader get/.test(text(r)), text(r));
+  const w = await finished();
+  w.task.instruction += ' Minimise the installed cost.';
+  await w.next(); mend(); record([GOOD]); check();
+  r = await w.next();
+  ok('5b with every rule met the goal comes next', /round 2[\s\S]*closer to the goal/.test(text(r)), text(r));
+}
 ok('6 the last message gets the changes and the earlier message', /18.2 -> 9.1/.test(t.improver.finalNote()) && t.improver.finalNote().includes('Final message one.'), t.improver.finalNote());
 
 // 2. A change without a source is undone after one chance to mend it.
@@ -193,6 +208,15 @@ r = await t.next();
 ok('37 a later round that breaks a frozen check is sent back', /passed before your changes and fail now: P-1/.test(text(r)), text(r));
 await t.next();
 ok('38 and undone if it stays broken', csv().includes('9.1'), csv());
+{
+  const u = await finished();
+  await u.next(); mend(); record([GOOD]); check(); await u.next();
+  writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,8,8.8\nP-2,6,12.5\n`);
+  writeFileSync(`${work}/output/memo.md`, 'P-1 loses 8.8 ft and P-2 loses 12.5 ft. '.repeat(9));
+  record([{...GOOD, was: '9.1', now: '8.8'}]);
+  r = await u.next();
+  ok('38a a later change that the frozen check passes needs no new inspection', r === undefined && csv().includes('8.8'), text(r));
+}
 const kept = [{...worse, check: 'P-1'}];
 ok('39 a verified source can overrule a frozen check', roundFaults({changed: [], added: [], removed: [], shrunk: [], faults: [], unexplained: [], entries: 1, verified: 1, kept}, [], 0, {broke: [['P-1', '16.5']]}).serious.length === 0);
 

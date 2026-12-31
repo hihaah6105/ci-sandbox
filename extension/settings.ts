@@ -20,7 +20,7 @@ export interface Settings {
 	cases: boolean;
 	/** The checklist and the checks when the model stops. */
 	checklist: boolean;
-	/** How often the model can be sent back. */
+	/** How often the model can be sent back, and once more if a file is missing. */
 	sendBacks: number;
 	/** Replies before the one reminder to write the checklist. */
 	remindAt: number;
@@ -80,7 +80,7 @@ export function readSettings(env: Env = process.env): Settings {
 		gaps: on('PLE_GAPS'),
 		cases: on('PLE_CASES'),
 		checklist: on('PLE_CHECKLIST'),
-		sendBacks: count(env.PLE_CHECKLIST_SENDBACKS, 3),
+		sendBacks: count(env.PLE_CHECKLIST_SENDBACKS, 2),
 		remindAt: count(env.PLE_CHECKLIST_REMIND_AT, 12),
 		opened: on('PLE_OPENED'),
 		handOver: on('PLE_HAND'),

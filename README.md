@@ -62,11 +62,12 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `rules` | `PLE_SHOW_RULES` | `rules.ts`, `rule_sentences.py` | Binding sentences in the prompt, 40,000 characters at most. |
 | `gaps` | `PLE_GAPS` | `gaps.ts`, `absent_files.py`, `check_signatures.py` | Absent files; advice on missing records, comparisons and findings; a check that the model signs for nobody. |
 | `cases` | `PLE_CASES` | `gaps.ts` | Advice on the least favourable case of a design. |
-| `checklist` | `PLE_CHECKLIST` | `checklist.ts`, `stop_check.ts`, `check_items.py`, `register_cover.py`, `missing_outputs.py` | The model's checklist and all checks at the stop. The next five need it. |
+| `checklist` | `PLE_CHECKLIST` | `checklist.ts`, `stop_check.ts`, `check_items.py`, `register_cover.py`, `missing_outputs.py` | The model's checklist and all checks at the stop. The next six need it. |
 | `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks for project files whose text the model was never shown. |
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
+| `citations` | `PLE_CITE` | `citations.ts`, `check_citations.py` | Asks once for register rows for the binding sentences that have none, and sends back clause numbers that the document does not hold. |
 | `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. |
 | `blind` | `PLE_BLIND` | `improve.ts` | Keeps the results and the maker's notes closed to the inspector until its check is written. Off, it may see them: this measures what the blindness is worth. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
@@ -76,7 +77,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `wrap_up` | `PLE_WRAPUP` | `wrap_up.ts` | One notice when three quarters of the time or money is used, so that the checks and the final message still run. |
 | `resume` | `PLE_RESUME` | `resume.ts` | Carries on after a lost reply or a rate limit. |
 
-Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (3), `PLE_CHECKLIST_REMIND_AT`
+Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (2, and one more for a missing file), `PLE_CHECKLIST_REMIND_AT`
 (12 replies), `PLE_RESUME_MAX` (10), `PLE_RESUME_RATE_MAX` (40),
 `PLE_RESUME_WAIT_MS` (5000), `PLE_IMPROVE_ROUNDS` (6), `PLE_PRICE` instead of the
 prices in `harness.py`, and `PLE_BUDGET_USD` (none). Every version of the files is
@@ -85,7 +86,12 @@ workflow; `PLE_KEEP_VERSIONS=off` stops that.
 
 **What is known about their effect:** development runs show that the parts work as
 described and what they cost. They do not yet show that any part raises the score.
-The improvement rounds have only been tested offline, with a scripted model.
+The first graded rounds (Gemini 4 Helium, one task) cost $3.23 and left its score at 0.
+An inspection with a script found 11 and 12 of 15 broken rules on one saved design for
+about $1 each; whether the solver then repairs them is not shown.
+
+What is spent on the rounds is held down where no gain was seen: no work on the goal while
+the round's own check still fails, and no second inspection when the frozen checks pass.
 
 ## Rules for changes
 
@@ -132,7 +138,7 @@ node --experimental-strip-types tests/robustness_scenarios.mjs
 | `robustness_scenarios.mjs` | Odd and broken files, lost connections, every kind of deliverable |
 | `stress_scenarios.mjs` | A messy project folder made by `make_messy_task.py` |
 | `smoke_extensions.mjs` | Every hook once |
-| `opened_`, `value_`, `gaps_`, `consistency_scenarios.mjs` | One part each |
+| `opened_`, `value_`, `gaps_`, `consistency_`, `citation_scenarios.mjs` | One part each |
 | `improve_scenarios.mjs`, `rounds_grading.py` | The improvement rounds, and grading each of them |
 | `whole_run.py` | The real harness and Pi with a scripted model |
 | `convert_cases.py`, `picture_reaches_model.py` | File types, and pictures up to the model |

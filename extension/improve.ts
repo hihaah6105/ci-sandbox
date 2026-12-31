@@ -17,6 +17,8 @@
  *      (container/recheck.py). The model gets one chance to mend that.
  *   5. In a round about the sources the check itself is tested: code puts wrong
  *      numbers into copies of the files and sees what goes unnoticed (container/spoil.py).
+ * The goal is left alone while a rule is still broken, and the sources are inspected
+ * again only if no check of its own could show that the changed files pass.
  * It ends when a check by the sources finds nothing more, after two undone rounds,
  * when the rounds have cost as much as the work before them, or when time is short.
  *
@@ -120,6 +122,8 @@ export interface Rechecked {
 	checks: number;
 	/** It says the same without any file. */
 	blind: boolean;
+	/** Results of the checks of earlier rounds on the present files. */
+	rerun: number;
 	fixed: [string, string][];
 	broke: [string, string][];
 	failing: [string, string][];
@@ -238,6 +242,8 @@ export class Improver {
 	private tested = false;
 	/** Files changed since they were last checked by the sources. */
 	private unchecked = false;
+	/** Requirements that the last round about the sources left unmet by its own check. */
+	private failing = 0;
 	private contradictions = 0;
 	private names: string[] = [];
 	/** Dollars spent before the first round. */
@@ -363,6 +369,7 @@ export class Improver {
 	private async judge(focus: Focus) {
 		const found = await this.run<Compared>('compare', {instruction: this.task.instruction});
 		const tests = await this.recheck(focus);
+		if (focus === 'sources') this.failing = tests?.blind ? 0 : tests?.failing.length ?? 0;
 		const changed = found.changed.length + found.added.length + found.removed.length;
 		const report = {
 			round: this.rounds, focus, changed: found.changed.length, added: found.added.length, entries: found.entries, verified: found.verified,
@@ -401,7 +408,9 @@ export class Improver {
 		} else if (await this.keepBest(`round ${this.rounds}, ${focus}, kept`)) {
 			this.accepted.push(...found.kept);
 			this.contradictions = contradictions.length;
-			this.unchecked = true;
+			// Its own checks ran again on the new files, for free. Another inspection costs about a dollar.
+			const proven = tests && (tests.checks && !tests.blind && !tests.failing.length || tests.rerun);
+			this.unchecked = !proven;
 			await this.freeze(focus, tests);
 			log('PLE_IMPROVE', {...report, result: 'kept'});
 		} else {
@@ -416,6 +425,11 @@ export class Improver {
 	}
 
 	private async begin() {
+		if (this.waiting[0] === 'goal' && this.failing) {
+			// A design that breaks a rule gets nothing for its goal.
+			this.waiting.shift();
+			log('PLE_IMPROVE', {skipped: 'goal', failing: this.failing});
+		}
 		const focus = this.waiting.shift() ?? (this.unchecked ? 'sources' : undefined);
 		const end = !focus ? 'nothing left to improve'
 			: this.undone >= MAX_UNDONE ? 'two rounds undone'

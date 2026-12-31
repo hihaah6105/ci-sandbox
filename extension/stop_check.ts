@@ -165,7 +165,8 @@ class StopCheck {
 			send_back: this.sendBacks, items: items?.length ?? 0, open: items ? openItems(items).length : 0,
 			lasting: lasting.map((p) => `${p.kind}: ${p.text.slice(0, 160)}`), minor: problems.length - lasting.length,
 		});
-		if (!lasting.length || this.sendBacks >= this.task.settings.sendBacks) return;
+		// A missing file is worth one more round: without it nothing is graded.
+		if (!lasting.length || this.sendBacks >= this.task.settings.sendBacks + (missing.length ? 1 : 0)) return;
 		if (this.timeLeft() < LAST_SHARE && !missing.length) return;
 		this.sendBacks += 1;
 		return {entries: [message('ple-checklist', this.sendBackText(problems, missing, items) + (texts && `\n\n${texts}`))], continue: true};
@@ -183,7 +184,7 @@ class StopCheck {
 		const listed = [...problems.filter((p) => !p.minor), ...problems.filter((p) => p.minor)].slice(0, MAX_LISTED)
 			.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 		return (
-			`You stopped, but the task is not finished (check ${this.sendBacks} of ${this.task.settings.sendBacks}). ` +
+			`You stopped, but the task is not finished (check ${this.sendBacks}). ` +
 			`Do not reply with text only: your next reply must call a tool, starting with ${next}. ` +
 			`Keep ${CHECKLIST} up to date and stop only when every item is done or honestly marked cannot_do. ` +
 			`Never delete or shorten deliverable content to satisfy a check: fix the checklist entry instead. ` +
