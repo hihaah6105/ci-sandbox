@@ -9,7 +9,9 @@ Usage: python3 tests/whole_run.py [path to pi]    (after npm ci)
 """
 import asyncio
 import base64
+import contextlib
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -156,7 +158,6 @@ ok("6 the script was used up and no part failed", not SCRIPT and " failed:" not 
 # A second run, with the improvement rounds. The first one keeps a supported change,
 # the second is undone, and the run ends with a message about the kept files.
 os.environ.pop("PLE_IMPROVE")
-os.environ["PLE_KEEP_VERSIONS"] = "on"
 RECORD, QUOTE = "/tmp/ple_notes/improvements.json", "head loss of a pump line shall not exceed 15 ft"
 BETTER = MEMO.replace("12.5", "11.9")
 
@@ -184,7 +185,9 @@ session = start([
     write("output/memo.md", MEMO.replace("12.5", "3.3")), "Round two is done.", "I will not mend it.",
     "The sources hold.",
     "Last message: P-2 loses 11.9 ft."])
-answer = asyncio.run(harness.solve(session))
+printed = io.StringIO()
+with contextlib.redirect_stdout(printed):
+  answer = asyncio.run(harness.solve(session))
 logs = "\n".join(session.logs)
 rounds = [i for i, s in enumerate(SEEN) if "Improvement round 1" in s]
 ok("7 a round starts from a clean page that still holds the task and the rules",
@@ -196,19 +199,18 @@ ok("10 the script was used up and no part failed", not SCRIPT and " failed:" not
 
 # The versions in the log can be rebuilt and graded.
 log = work / "run.log"
-log.write_text(logs)
+log.write_text(printed.getvalue())
 entry = work / "entry"
 entry.mkdir()
 (entry / "submission.yaml").write_text("name: x\n")
 sys.path.insert(0, str(ROOT / "tools"))
 import rounds as rounds_tool  # noqa: E402
 
-rows, saved = rounds_tool.read(log)
-made = rounds_tool.build(rows, saved, entry, "demo", work / "built")
+rows = rounds_tool.read(log, work / "versions")
+made = rounds_tool.build(rows, work / "versions", entry, "demo", work / "built")
 memos = [next(p.glob("artifacts/demo/files/**/memo.md")).read_text() for p in made]
 ok("11 every version can be graded: first, kept, undone", memos == [MEMO, BETTER, MEMO.replace("12.5", "3.3")]
    and (made[0] / "artifacts/demo/final_message.md").read_text() == "First message: P-2 loses 12.5 ft.", [r["label"] for r in rows])
-os.environ.pop("PLE_KEEP_VERSIONS")
 
 # Nothing to improve: no more calls than the three questions need, and the first message stands.
 session = start(["Nothing is wrong.", "All is answered."])

@@ -97,22 +97,21 @@ KNOWN_MODELS = {
     "gemini-4-hydrogen": GEMINI_4,
     "gemini-helium": GEMINI_4,
 }
-# What a task should cost, in dollars, and the price per million fresh input, cached
-# input and output tokens (Google Cloud price page, 31 Dec 2026, standard tier).
-# Nothing is cut off at the budget: extension/wrap_up.ts tells the model in time,
-# and extension/improve.ts starts no further round. It is about 1.6 times what the
-# official Pi starter spent on a task of the dev set. A model that is not listed
-# has only the time limit. PLE_BUDGET_USD and PLE_PRICE override this.
-BUDGETS = {
-    "gemini-4-neon": (14.0, "3.00,0.15,15.00"),
-    "gemini-4-hydrogen": (6.0, "1.50,0.075,7.50"),
-    "gemini-helium": (4.0, "1.50,0.075,7.50"),
-    "gemini-3.8-flash": (4.0, "1.50,0.15,7.50"),
+# Dollars per million fresh input, cached input and output tokens (Google Cloud price
+# page, 31 Dec 2026, standard tier). extension/improve.ts uses them to stop when the
+# improvement rounds have cost as much as the work before them. A model that is not
+# listed has only the time limit for that. PLE_PRICE overrides this.
+PRICES = {
+    "gemini-4-neon": "3.00,0.15,15.00",
+    "gemini-4-hydrogen": "1.50,0.075,7.50",
+    "gemini-helium": "1.50,0.075,7.50",
+    "gemini-3.8-flash": "1.50,0.15,7.50",
 }
-# versions.py runs after Pi: longest time for it, and how much of the kept
-# versions goes to the log (the kit keeps 8 million characters of a run).
+# versions.py runs after Pi. The kit keeps the last 2 MB of what this process
+# prints, so that is where the versions of the files go, and how much of them.
 SETTLE_SEC = 60
-MAX_KEPT_CHARS = 5_000_000
+MAX_KEPT_CHARS = 1_800_000
+PIECE_CHARS = 12_000
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"
@@ -351,49 +350,44 @@ async def until_over_budget(run: Run, work: Any) -> Any:
       await asyncio.wait({task})
 
 
-def set_budget(env: dict[str, str], model: str) -> None:
-  """Gives the extension the soft budget and the prices of the model."""
-  budget, price = BUDGETS.get(model, (0.0, ""))
-  if MAX_COST > 0:  # Dev: there is nothing to spend past the hard limit
-    budget, price = min(budget or MAX_COST, MAX_COST), os.environ["PLE_PRICE"]
-  if budget:
-    env.setdefault("PLE_BUDGET_USD", f"{budget:g}")
-    env["PLE_PRICE"] = env.get("PLE_PRICE") or price
+async def versions(session: taskbridge.Session, action: str) -> dict[str, Any]:
+  """Runs an action of container/versions.py that needs no more arguments."""
+  data = base64.b64encode(json.dumps({"action": action}).encode()).decode()
+  script = "/tmp/ple_harness/versions.py"
+  out = await session.exec(
+      f"test ! -f {script} || PYTHONUTF8=1 python3 -W ignore {script} {data}",
+      timeout_sec=SETTLE_SEC)
+  text = (out.get("output") or "").strip()
+  return json.loads(text.splitlines()[-1]) if text else {}
 
 
 async def settle(session: taskbridge.Session) -> None:
   """Puts the best files back if the run was cut off inside an improvement round."""
-  data = base64.b64encode(b'{"action": "settle"}').decode()
-  script = "/tmp/ple_harness/versions.py"
   try:
-    out = await session.exec(
-        f"test ! -f {script} || PYTHONUTF8=1 python3 -W ignore {script} {data}",
-        timeout_sec=SETTLE_SEC)
-    if '"restored": true' in (out.get("output") or ""):
+    if (await versions(session, "settle")).get("restored"):
       await session.log("PLE_IMPROVE cut off in a round: the best version is back")
-    if os.environ.get("PLE_KEEP_VERSIONS") == "on":
-      await log_versions(session)
+    if os.environ.get("PLE_KEEP_VERSIONS") != "off":
+      await print_versions(session)
   except Exception as exc:  # pylint: disable=broad-except
     # The files are graded as they are, whatever went wrong here.
     await session.log(f"PLE_IMPROVE failed: settle, {str(exc)[:300]}")
 
 
-async def log_versions(session: taskbridge.Session) -> None:
-  """Dev: copies every kept version into the run log for tools/rounds.py."""
-  folder, sent = "/tmp/ple_harness/versions/history", 0
-  index = (await session.read_file(f"{folder}/index.jsonl")).decode()
-  for line in index.splitlines():
-    row = json.loads(line)
-    name = f"{row['version']:02d}"
-    text = base64.b64encode(
-        await session.read_file(f"{folder}/{name}.tgz")).decode()
-    row["too_large"] = sent + len(text) > MAX_KEPT_CHARS
-    if not row["too_large"]:
-      sent += len(text)
-      pieces = [text[i:i + 1600] for i in range(0, len(text), 1600)]
-      for i, piece in enumerate(pieces, 1):
-        await session.log(f"PLE_SAVE {name} {i}/{len(pieces)} {piece}")
-    await session.log("PLE_VERSION " + json.dumps(row))
+async def print_versions(session: taskbridge.Session) -> None:
+  """Prints every version of the files, for tools/rounds.py to grade each round."""
+  left = session.time_left()
+  if left is not None and left < 2 * SETTLE_SEC:
+    return  # the answer has to arrive in time
+  packed = await versions(session, "bundle")
+  if not packed.get("ok"):
+    return
+  text = base64.b64encode(await session.read_file(packed["file"])).decode()
+  if len(text) > MAX_KEPT_CHARS:
+    await session.log(f"PLE_IMPROVE versions not printed: {len(text)} characters")
+    return
+  pieces = [text[i:i + PIECE_CHARS] for i in range(0, len(text), PIECE_CHARS)]
+  for i, piece in enumerate(pieces, 1):
+    print(f"PLE_VERSIONS {i}/{len(pieces)} {piece}", flush=True)
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -473,7 +467,7 @@ async def solve(session: taskbridge.Session) -> str:
           "--append-system-prompt",
           note(session),
       ]
-      set_budget(env, model)
+      env["PLE_PRICE"] = env.get("PLE_PRICE") or PRICES.get(model, "")
       left = session.time_left()
       if left is not None:
         # The draft reminder and the last checks share out the time that is left.

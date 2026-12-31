@@ -25,10 +25,14 @@ files with the instruction, the project files, the tool log or each other.
    from a clean page, as a checker who did not make them, and answers one question a
    round: are the results right by the sources, can the design goal be met better,
    does the reader get what was asked for. After any change the sources are checked
-   again. A round is undone if it loses or breaks a file, makes files contradict
-   each other, or names no source that code can find again. The rounds end when that
-   check changes nothing, after two undone rounds, after six rounds, or when 65
-   percent of the budget is used.
+   again. In a round about the sources the model writes a script that works the
+   requirements out again. Code runs it on the files from before and after the
+   round, and keeps it for all later rounds. A round is undone if a check that
+   passed now fails, if it loses or breaks a file, makes files contradict each
+   other, or names no source that code can find again. The rounds end when the
+   sources give nothing more to change, after two undone rounds, after six rounds,
+   when they have cost as much as the work before them, or when 65 percent of the
+   time is used. `improve.ts` names the studies behind this.
 5. **At the end** it writes the final message for the reader. A run that is cut off
    inside a round delivers the best version and the message that belongs to it.
 
@@ -40,7 +44,7 @@ files with the instruction, the project files, the tool log or each other.
 | `extension/` | The parts that run beside Pi. `task.ts` holds what is known about the task, `settings.ts` every switch, `bridge.ts` the only way to run a script in the task container. |
 | `container/` | Python scripts that run in the task container, where the files are. They need only the standard library and use openpyxl, pymupdf, ezdxf, pillow, poppler and LibreOffice when present. `common.py` decides which files are deliverables, zip members included. |
 | `tests/` | Offline tests. No model and no network. |
-| `tools/` | Development: `gateway.py` keeps cost and time limits outside the entry, `rounds.py` shows what each improvement round did to the score, `judge_audit.py` looks for credit that a rubric judge gave without evidence. |
+| `tools/` | Development: `gateway.py` keeps cost and time limits outside the entry, `shared_limit.py` divides one limit among several tasks, `rounds.py` shows what each improvement round did to the score, `judge_audit.py` looks for credit that a rubric judge gave without evidence. |
 | `pacer.py`, `modal_gemma/`, `lightning_gemma/` | Development: free-tier pacing, and our own server for Gemma 4. |
 | `submission.yaml`, `submission.*.yaml` | Entries for different models. `submission.stage2.yaml` (Gemini 4 Neon) is the one to submit, `submission.helium.yaml` makes tests and dev artifacts. They differ in the model only. |
 
@@ -61,7 +65,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
-| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py` | The improvement rounds. Needs `checklist`. |
+| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py` | The improvement rounds. Needs `checklist`. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
 | `write_check` | `PLE_WRITECHECK` | `write_check.ts`, `check_written.py`, `file_faults.py` | Broken, empty or misplaced files, reported on the write itself. |
 | `draft` | `PLE_DRAFT` | `write_check.ts`, `draft_status.py` | One reminder if no draft exists after a third of the time. |
@@ -71,9 +75,10 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 
 Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (3), `PLE_CHECKLIST_REMIND_AT`
 (12 replies), `PLE_RESUME_MAX` (10), `PLE_RESUME_RATE_MAX` (40),
-`PLE_RESUME_WAIT_MS` (5000), `PLE_IMPROVE_ROUNDS` (6), and `PLE_BUDGET_USD` with `PLE_PRICE`,
-which override the soft budget of each model in `harness.py`. `PLE_KEEP_VERSIONS=on`
-keeps every version in the run log, for `grade_rounds` in the dev workflow.
+`PLE_RESUME_WAIT_MS` (5000), `PLE_IMPROVE_ROUNDS` (6), `PLE_PRICE` instead of the
+prices in `harness.py`, and `PLE_BUDGET_USD` (none). Every version of the files is
+printed to the log of the harness at the end, for `grade_rounds` in the dev
+workflow; `PLE_KEEP_VERSIONS=off` stops that.
 
 **What is known about their effect:** development runs show that the parts work as
 described and what they cost. They do not yet show that any part raises the score.
@@ -106,7 +111,10 @@ They are in the history of this repository.
 
 The reviewer's single revision fixed 18 graded values and broke 13. The improvement
 rounds differ in what follows from that: a round must prove its changes, or it is
-undone. Whether that is enough is what the graded rounds are there to show.
+undone. They also bring a script by the model back, in another role: code compares
+its results before and after a change, and a source can overrule it. It can still
+share a mistake with the files. Whether all this is enough is what the graded
+rounds are there to show.
 
 ## Tests
 
@@ -125,7 +133,7 @@ node --experimental-strip-types tests/robustness_scenarios.mjs
 | `improve_scenarios.mjs`, `rounds_grading.py` | The improvement rounds, and grading each of them |
 | `whole_run.py` | The real harness and Pi with a scripted model |
 | `convert_cases.py`, `picture_reaches_model.py` | File types, and pictures up to the model |
-| `gateway.py`, `cost_limit.py`, `stage2_config.py`, `apps_note.py`, `judge_audit.py`, `run_task.sh`, `judge_filter.sh` | Limits, settings and development tools |
+| `gateway.py`, `shared_limit.py`, `cost_limit.py`, `stage2_config.py`, `apps_note.py`, `judge_audit.py`, `run_task.sh`, `judge_filter.sh` | Limits, settings and development tools |
 
 Scores from `.github/workflows/ple-dev-run.yml` are local development scores, not
 official results.

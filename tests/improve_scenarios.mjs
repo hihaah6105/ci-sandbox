@@ -33,6 +33,11 @@ const text = (r) => r?.entries?.at(-1)?.content ?? '';
 const csv = () => readFileSync(`${work}/output/lines.csv`, 'utf8');
 const record = (changes) => writeFileSync(`${NOTES}/improvements.json`, JSON.stringify({changes}));
 const GOOD = {file: 'output/lines.csv, output/memo.md', was: '18.2', now: '9.1', source: 'spec.txt', quote: 'head loss of a pump line shall not exceed 15 ft'};
+/** The check that the model writes in a round about the sources. */
+const check = (lines) => writeFileSync(`${NOTES}/check.py`, `import csv, sys
+rows = {r['line']: float(r['head_ft']) for r in csv.DictReader(open(sys.argv[1] + '/output/lines.csv'))}
+${lines ?? "for k, v in rows.items(): print(k, '|', 'PASS' if v <= 15 else 'FAIL', '|', v)"}
+`);
 const mend = () => {
   writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,8,9.1\nP-2,6,12.5\n`);
   writeFileSync(`${work}/output/memo.md`, 'P-1 loses 9.1 ft and P-2 loses 12.5 ft. '.repeat(9));
@@ -43,11 +48,12 @@ let t = await finished();
 let r = await t.next();
 ok('1 the first round asks about the sources, from a clean page', /Improvement round 1/.test(text(r)) && r.entries[0].type === 'compaction' && r.entries[0].firstKeptEntryId === null && r.continue, r);
 ok('2 the clean page holds the whole task and the files', r.entries[0].summary.includes('Write output/lines.csv and output/memo.md') && r.entries[0].summary.includes('- output/lines.csv'), r.entries[0].summary);
-mend(); record([GOOD]);
+mend(); record([GOOD]); check();
 r = await t.next();
 ok('3 a supported change is kept and the next question asked', /round 2.*[\s\S]*does the reader get/.test(text(r)) && csv().includes('9.1'), text(r));
 r = await t.next();
 ok('4 after a change the files are checked by the sources again', /round 3[\s\S]*right by the project/.test(text(r)), text(r));
+check();
 r = await t.next();
 ok('5 it ends when that check changes nothing', r === undefined && csv().includes('9.1'), text(r));
 ok('6 the last message gets the changes and the earlier message', /18.2 -> 9.1/.test(t.improver.finalNote()) && t.improver.finalNote().includes('Final message one.'), t.improver.finalNote());
@@ -114,7 +120,7 @@ t = await finished({PLE_BUDGET_USD: '4', PLE_PRICE: '1,1,1'});
 t.task.spent.usd = 2.7;
 ok('20 no round without room in the budget', (await t.next()) === undefined);
 t = await finished({PLE_IMPROVE_ROUNDS: '1'});
-await t.next(); mend(); record([GOOD]);
+await t.next(); mend(); record([GOOD]); check();
 ok('21 no more rounds than allowed', (await t.next()) === undefined && csv().includes('9.1'));
 t = await finished({PLE_BUDGET_USD: '4', PLE_PRICE: '1,1,1'});
 await t.next(); mend(); t.task.spent.usd = 3.9;
@@ -139,10 +145,62 @@ t = await finished();
 rmSync(`${work}/output`, {recursive: true});
 ok('27 nothing delivered: no rounds', (await t.next()) === undefined);
 
-// 8. Development: every version is kept with its message.
-t = await finished({PLE_KEEP_VERSIONS: 'on'});
-await t.next(); mend(); record([GOOD]); await t.next();
+// 8. The model's own checks, run on the files from before and after.
+const checked = async (spoil, focus = 'sources') => {
+  await runScript(relay, 'versions', {...t.task.outputArguments(), action: 'open'});
+  spoil();
+  return runScript(relay, 'recheck', {...t.task.outputArguments(), action: 'run', current: focus === 'sources'});
+};
+t = await finished();
+await t.next();
+let q = await checked(() => { mend(); check(); });
+ok('28 a repair shows as a check that failed before', q.checks === 2 && q.fixed[0]?.[0] === 'P-1' && !q.broke.length && !q.failing.length && !q.blind, q);
+q = await checked(() => writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,8,9.1\nP-2,4,31\n`));
+ok('29 damage shows as a check that passed before', q.broke[0]?.[0] === 'P-2' && q.failing.length === 1, q);
+q = await checked(() => check("print('all good')"));
+ok('30 a script without a result line is reported', q.checks === 0 && /printed no line/.test(q.error), q);
+q = await checked(() => check('import time; print("A | FAIL | 1", flush=True)\nraise SystemExit("bad")'));
+ok('31 results count although the script ends with an error', q.failing.length === 1 && q.error === '', q);
+q = await checked(() => writeFileSync(`${NOTES}/check.py`, 'print("A | PASS | fine")'));
+ok('32 a script that ignores the files is noticed', q.blind, q);
+
+t = await finished();
+await t.next();
+r = await t.next();
+ok('33 a stop without a check is asked about once', /round is not finished[\s\S]*There is no .*check\.py/.test(text(r)), text(r));
+check();
+r = await t.next();
+ok('34 and then the next question comes', /round 2/.test(text(r)), text(r));
+t = await finished();
+await t.next(); check();
+r = await t.next();
+ok('35 nothing changed but a check fails: the model has to settle it', /still fails: P-1 \(18\.2\)/.test(text(r)), text(r));
+mend(); record([GOOD]);
+r = await t.next();
+ok('36 the late correction is kept, and its check frozen', /round 2/.test(text(r)) && csv().includes('9.1') && existsSync('/tmp/ple_harness/versions/checks/check_01.py') && !existsSync(`${NOTES}/check.py`), text(r));
+const worse = {...GOOD, file: 'output/lines.csv', was: '9.1', now: '16.5'};
+const spoilLater = () => writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,8,16.5\nP-2,6,12.5\n`);
+spoilLater(); record([worse]);
+r = await t.next();
+ok('37 a later round that breaks a frozen check is sent back', /passed before your changes and fail now: P-1/.test(text(r)), text(r));
+await t.next();
+ok('38 and undone if it stays broken', csv().includes('9.1'), csv());
+const kept = [{...worse, check: 'P-1'}];
+ok('39 a verified source can overrule a frozen check', roundFaults({changed: [], added: [], removed: [], shrunk: [], faults: [], unexplained: [], entries: 1, verified: 1, kept}, [], 0, {broke: [['P-1', '16.5']]}).serious.length === 0);
+
+// 9. The rounds may cost as much as the work before them, whatever that was.
+t = await finished();
+t.task.spent.usd = 2;
+await t.next(); mend(); record([GOOD]); check();
+t.task.spent.usd = 3.9;
+ok('40 another round while the rounds cost less than the work', /round 2/.test(text(await t.next())));
+t.task.spent.usd = 4;
+ok('41 none once they cost as much', (await t.next()) === undefined && csv().includes('9.1'));
+
+// 10. Every version is kept with its message, to grade it.
+t = await finished();
+await t.next(); mend(); record([GOOD]); check(); await t.next();
 const history = readFileSync('/tmp/ple_harness/versions/history/index.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-ok('28 both versions are kept for grading', history.length === 2 && history[0].message === 'Final message one.' && /round 1, sources, kept/.test(history[1].label), history);
+ok('42 both versions are kept for grading', history.length === 2 && history[0].message === 'Final message one.' && /round 1, sources, kept/.test(history[1].label), history);
 rmSync(work, {recursive: true, force: true});
 finish();

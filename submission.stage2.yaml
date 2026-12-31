@@ -1,6 +1,6 @@
 # The entry for Stage 2: the Pi starter plus our additions (README.md). Copy it over
 # submission.yaml in the submitted commit. It differs from submission.helium.yaml,
-# which makes the dev artifacts, in the model only: the budget of each model is in
+# which makes the dev artifacts, in the model only: the price of each model is in
 # harness.py, so that no other file changes with the model.
 # The evaluator sets no PLE_ variable: every part of extension/settings.ts is on,
 # and the development limits of harness.py (cost, time, pacing) are off.

@@ -10,12 +10,14 @@ The first argument is an object with `action`:
   close    the round ends and the files stay
   settle   `restore`, but only if a round is still open: for a run that was cut off
 
-With `keep` every version is also packed into HISTORY, for development only.
+  bundle   packs all versions of the run into one file, for harness.py to log
+With `keep` every version is also copied to HISTORY, so that each can be graded.
 Prints one JSON object. This can tell that a file vanished, broke or shrank, and
 that a change names no source. It cannot tell a right method from a wrong one.
 """
 import hashlib
 import json
+import lzma
 import os
 import re
 import shutil
@@ -30,9 +32,13 @@ BEST = os.path.join(STATE, "best")
 ASIDE = os.path.join(STATE, "undone")
 MANIFEST = os.path.join(STATE, "manifest.json")
 HISTORY = os.path.join(STATE, "history")
+BUNDLE = os.path.join(STATE, "history.tar.xz")
 RECORD = common.NOTES + "/improvements.json"
 
-MAX_BYTES = 300_000_000  # /tmp holds 1 GB
+MAX_BYTES = 150_000_000  # /tmp holds 1 GB, and there are up to four copies
+MAX_HISTORY = 60_000_000  # all versions together: about as much as xz packs in 30 s
+# Versions repeat most of their files. xz stores a repeat once if it is this near.
+WINDOW = 32 << 20
 PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 SHORTEST_QUOTE = 20  # characters
 MATCH = 0.6  # share of a quote's 4-word runs that must be in the source
@@ -64,6 +70,12 @@ def fault_of(path):
 
 def manifest():
     return common.read_json(MANIFEST, {})
+
+
+def best_files():
+    """The best version as [(where the file belongs, its copy)]."""
+    state = manifest()
+    return [(r["path"], os.path.join(state["folder"], str(i))) for i, r in enumerate(state.get("files", []))]
 
 
 def write_manifest(data):
@@ -179,7 +191,7 @@ def numbers_in(paths):
 
 def compare(args):
     state = manifest()
-    saved = {r["path"]: (os.path.join(state["folder"], str(i)), r) for i, r in enumerate(state["files"])}
+    saved = {path: (copy, row) for (path, copy), row in zip(best_files(), state["files"])}
     now = common.deliverable_files(args)
     removed = [p for p in saved if not os.path.isfile(p) or not os.path.getsize(p)]
     added = [p for p in now if p not in saved]
@@ -197,7 +209,7 @@ def compare(args):
     names = lambda paths: [shown(p, args) for p in paths][:20]
     return {"changed": names(changed), "added": names(added), "removed": names(removed), "shrunk": names(shrunk),
             "faults": faults[:10], "unexplained": names(unexplained), "entries": len(entries), "verified": len(good),
-            "kept": [{k: as_text(e.get(k))[:200] for k in ("file", "was", "now", "source")} for e in good[:20]]}
+            "kept": [{k: as_text(e.get(k))[:200] for k in ("file", "was", "now", "source", "check")} for e in good[:20]]}
 
 
 def copies_with_names(saved, paths):
@@ -225,14 +237,14 @@ def restore(args):
             os.makedirs(ASIDE, exist_ok=True)
             shutil.move(path, os.path.join(ASIDE, f"{time.time_ns()}_{i}_{os.path.basename(path)}"))
     failed = []
-    for i, row in enumerate(state["files"]):
-        part = f"{row['path']}.part"
+    for path, copy in best_files():
+        part = f"{path}.part"
         try:
-            os.makedirs(os.path.dirname(row["path"]), exist_ok=True)
-            shutil.copy2(os.path.join(state["folder"], str(i)), part)
-            os.replace(part, row["path"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copy2(copy, part)
+            os.replace(part, path)
         except OSError as e:
-            failed.append(f"{row['path']}: {e}")
+            failed.append(f"{path}: {e}")
     set_open(False)
     return {"ok": not failed, "files": len(saved), "failed": failed[:5]}
 
@@ -247,27 +259,50 @@ def settle(args):
     return {**restore(args), "restored": True}
 
 
-def pack(args, action):
-    """One archive of the files as they are, with a line about them. Development only."""
+def size_of(folder):
+    return sum(os.path.getsize(os.path.join(root, f)) for root, _, files in os.walk(folder) for f in files)
+
+
+def keep_version(args, action):
+    """A copy of the files as they are, with a line about them."""
     os.makedirs(HISTORY, exist_ok=True)
-    n = len([f for f in os.listdir(HISTORY) if f.endswith(".tgz")]) + 1
-    with tarfile.open(os.path.join(HISTORY, f"{n:02d}.tgz"), "w:gz") as archive:
-        for path in common.deliverable_files(args):
-            archive.add(path, arcname=path.lstrip("/"))
-    row = {"version": n, "label": args.get("label") or action, "usd": args.get("usd") or 0, "message": args.get("message") or ""}
+    n = sum(os.path.isdir(os.path.join(HISTORY, f)) for f in os.listdir(HISTORY)) + 1
+    folder, paths = os.path.join(HISTORY, f"{n:02d}"), common.deliverable_files(args)
+    os.makedirs(folder)
+    whole = size_of(HISTORY) + sum(map(os.path.getsize, paths)) <= MAX_HISTORY
+    for path in paths if whole else []:
+        to = os.path.join(folder, path.lstrip("/"))
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        shutil.copy2(path, to)
+    row = {"version": n, "label": args.get("label") or action, "usd": args.get("usd") or 0,
+           "message": args.get("message") or "", "too_large": not whole}
     with open(os.path.join(HISTORY, "index.jsonl"), "a", encoding="utf8") as f:
         f.write(json.dumps(row) + "\n")
+
+
+def bundle():
+    if not os.path.isdir(HISTORY):
+        return {"ok": False}
+    how = [{"id": lzma.FILTER_LZMA2, "preset": 6, "dict_size": WINDOW}]
+    with lzma.open(BUNDLE, "wb", filters=how) as packed, tarfile.open(fileobj=packed, mode="w|") as archive:
+        archive.add(HISTORY, arcname=".")
+    return {"ok": True, "file": BUNDLE}
 
 
 def main():
     args = common.arguments()
     action = args["action"]
-    # A rejected version is packed before it goes; an accepted one as it is saved.
+    # A rejected version is copied before it goes; an accepted one as it is saved.
     if args.get("keep") and action in ("save", "restore"):
-        pack(args, action)
+        try:
+            keep_version(args, action)
+        except OSError as e:  # a full disk must not stop the round
+            print("no copy of this version:", e)
     if action in ("open", "close"):
         set_open(action == "open")
         value = {"ok": bool(manifest())}
+    elif action == "bundle":
+        value = bundle()
     else:
         value = {"save": save, "compare": compare, "restore": restore, "settle": settle}[action](args)
     common.result(value)

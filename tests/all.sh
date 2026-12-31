@@ -12,5 +12,5 @@ for t in smoke_extensions robustness_scenarios stress_scenarios opened_scenarios
   run node --experimental-strip-types "tests/$t.mjs"
 done
 run python3 tests/whole_run.py "$PI"
-for t in convert_cases picture_reaches_model gateway cost_limit apps_note judge_audit rounds_grading; do run python3 "tests/$t.py"; done
+for t in convert_cases picture_reaches_model gateway cost_limit apps_note judge_audit rounds_grading shared_limit stage2_config; do run python3 "tests/$t.py"; done
 exit $failed

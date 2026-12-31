@@ -15,7 +15,7 @@ export interface Outputs {
 	bare: string[];
 }
 
-/** How much of the task's budget is used. wrap_up.ts counts it. */
+/** What the run has used. wrap_up.ts counts the money, if harness.py knows the price. */
 export class Spent {
 	usd = 0;
 	private readonly started = Date.now();

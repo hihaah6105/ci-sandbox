@@ -18,40 +18,35 @@ import re
 import shutil
 import sys
 import tarfile
+import tempfile
 
-PIECE = re.compile(r"PLE_SAVE (\d+) (\d+)/(\d+) (\S+)")
-VERSION = re.compile(r"PLE_VERSION (\{.*\})")
+PIECE = re.compile(r"PLE_VERSIONS (\d+)/(\d+) (\S+)")
 
 
-def read(log):
-  """The rows of all versions, and the archives that are complete in the log."""
-  pieces, rows = {}, {}
+def read(log, folder):
+  """Unpacks the versions of a run into `folder` and returns their rows."""
+  pieces, total = {}, 0
   with open(log, encoding="utf8", errors="replace") as lines:
     for line in lines:
       if m := PIECE.search(line):
-        pieces.setdefault(int(m[1]), {})[int(m[2])] = (int(m[3]), m[4])
-      elif m := VERSION.search(line):
-        row = json.loads(m[1])
-        rows[row["version"]] = row
-  archives = {}
-  for n, parts in pieces.items():
-    if len(parts) == next(iter(parts.values()))[0]:
-      archives[n] = base64.b64decode("".join(parts[i][1] for i in sorted(parts)))
-  return [rows[n] for n in sorted(rows)], archives
+        pieces[int(m[1])], total = m[3], int(m[2])
+  if not total or len(pieces) != total:
+    return []
+  data = base64.b64decode("".join(pieces[i] for i in sorted(pieces)))
+  with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as archive:
+    archive.extractall(folder, filter="data")
+  return [json.loads(line) for line in (folder / "index.jsonl").read_text(encoding="utf8").splitlines()]
 
 
-def build(rows, archives, entry, task, out):
+def build(rows, versions, entry, task, out):
   made = []
   for row in rows:
-    data = archives.get(row["version"])
-    if data is None:
+    if row["too_large"]:
       continue
     top = out / f"version_{row['version']:02d}"
     shutil.copytree(entry, top, ignore=shutil.ignore_patterns(".git", "node_modules", "artifacts"))
     folder = top / "artifacts" / task
-    (folder / "files").mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-      archive.extractall(folder / "files", filter="data")
+    shutil.copytree(versions / f"{row['version']:02d}", folder / "files")
     if row["message"]:
       (folder / "final_message.md").write_text(row["message"], encoding="utf8")
     made.append(top)
@@ -78,9 +73,10 @@ def table(rows, graded):
 if __name__ == "__main__":
   if len(sys.argv) < 3 or sys.argv[1] not in ("table", "build"):
     sys.exit(__doc__)
-  found, saved = read(sys.argv[2])
-  if sys.argv[1] == "table":
-    print("\n".join(table(found, scores(sys.argv[3]) if len(sys.argv) > 3 else {})))
-  else:
-    for folder in build(found, saved, pathlib.Path(sys.argv[3]), sys.argv[4], pathlib.Path(sys.argv[5])):
-      print(folder)
+  with tempfile.TemporaryDirectory() as temp:
+    found = read(sys.argv[2], pathlib.Path(temp))
+    if sys.argv[1] == "table":
+      print("\n".join(table(found, scores(sys.argv[3]) if len(sys.argv) > 3 else {})))
+    else:
+      for folder in build(found, pathlib.Path(temp), pathlib.Path(sys.argv[3]), sys.argv[4], pathlib.Path(sys.argv[5])):
+        print(folder)

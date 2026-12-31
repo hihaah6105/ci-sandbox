@@ -21,7 +21,8 @@ It also stops the spending. The entry must run exactly as submitted, so our cost
 and time limits cannot be written into it; they are kept here instead. Past
 either limit every call gets a "per day limit" error, which our harness already
 treats as final. The call that crosses the limit is finished, so the bill can end
-a little above it.
+a little above it. With --strict it cannot: a call that could cross the limit, with
+the longest reply it allows, is refused before it is sent.
 
 With --flex each agent call first asks for Google's Flex tier, which costs half and
 may wait minutes in a queue. A call that is refused, or has not started to answer in
@@ -59,6 +60,8 @@ EFFORTS = ("reasoning_effort", "thinking", "reasoning", "extra_body")
 STOP = "PLE_GATEWAY {} reached. This works like a per day limit: do not retry."
 # Node gives up on a reply that has not started after 300 s, so stay below that.
 FLEX_WAIT, FLEX_TRIES, FLEX_PRICE = 240, 3, 0.5
+MAX_REPLY = 65_536  # tokens, where a request sets no limit
+PICTURE_TOKENS = 5_000  # more than a picture or a PDF page costs
 RETRY = (500, 502, 503, 504)
 
 
@@ -133,10 +136,30 @@ def usage_of(raw: bytes) -> tuple[int, int, int] | None:
   return best
 
 
+def worst_cost(body: dict, price) -> float:
+  """The most that a call can cost: nothing cached, and the longest reply allowed."""
+  pictures = 0
+
+  def no_picture(value):
+    nonlocal pictures
+    if isinstance(value, dict):
+      if isinstance(value.get("data"), str) and ("mimeType" in value or "mime_type" in value):
+        pictures += 1
+        return {}
+      return {k: no_picture(v) for k, v in value.items()}
+    return [no_picture(v) for v in value] if isinstance(value, list) else value
+
+  config = body.get("generationConfig") or {}
+  longest = config.get("maxOutputTokens") or body.get("max_completion_tokens") or body.get("max_tokens") or MAX_REPLY
+  text = len(json.dumps(no_picture(body), ensure_ascii=False).encode())
+  return ((text / 3 + pictures * PICTURE_TOKENS) * price[0] + longest * price[2]) / 1e6
+
+
 class Meter:
   """Adds up the bill and says when to stop."""
 
-  def __init__(self, price, max_cost: float, minutes: float, flex: bool = False):
+  def __init__(self, price, max_cost: float, minutes: float, flex: bool = False, strict: bool = False):
+    self.strict, self.held = strict, 0.0
     self.price, self.max_cost, self.seconds = price, max_cost, minutes * 60
     self.cost = 0.0
     self.calls = self.unknown = 0
@@ -146,8 +169,11 @@ class Meter:
     self.free_tier = False
     self.lock = threading.Lock()
 
-  def stop(self, work: bool = True) -> str:
-    """Why no more calls may be made, or "". The clock starts at Pi's first call."""
+  def stop(self, work: bool = True, worst: float = 0.0) -> str:
+    """Why this call may not be made, or "". The clock starts at Pi's first call.
+
+    With `strict`, `worst` is held back until `release`.
+    """
     with self.lock:
       now = time.monotonic()
       if work:
@@ -156,9 +182,16 @@ class Meter:
         return "a free key's limit"
       if self.cost >= self.max_cost:
         return f"the cost limit of ${self.max_cost:g}"
+      if self.strict and self.cost + self.held + worst > self.max_cost:
+        return f"the cost limit of ${self.max_cost:g} (${self.cost:.2f} is used and this call could cost ${worst:.2f})"
       if self.seconds and self.first and now - self.first >= self.seconds:
         return f"the time limit of {self.seconds / 60:g} minutes"
+      self.held += worst
       return ""
+
+  def release(self, worst: float) -> None:
+    with self.lock:
+      self.held -= worst
 
   def flex_fail(self, why: str) -> None:
     with self.lock:
@@ -233,7 +266,8 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       found = server_tools(data)
       if found:
         return self.refuse(400, f"no web access through the model: remove {', '.join(found)}")
-      why = meter.stop(bool(is_native))
+      worst = worst_cost(data, meter.price) if meter.strict else 0.0
+      why = meter.stop(bool(is_native), worst)
       if why:
         print("PLE_GATEWAY stopped: " + why, flush=True)
         return self.refuse(429, STOP.format(why))
@@ -250,7 +284,10 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       flex = None
       if is_native and meter.flex:
         flex = json.dumps({**data, "service_tier": "flex"}).encode()
-      self.forward(upstream + target, json.dumps(data).encode(), auth, flex)
+      try:
+        self.forward(upstream + target, json.dumps(data).encode(), auth, flex)
+      finally:
+        meter.release(worst)
 
     def try_flex(self, url: str, body: bytes, auth: dict[str, str]):
       """The open reply, or None: then the call goes to the standard tier."""
@@ -326,6 +363,7 @@ def main() -> None:
   ap.add_argument("--minutes", type=float, default=0, help="0 = no time limit")
   ap.add_argument("--judge", action="store_true", help="serve the judge: chat only, requests unchanged")
   ap.add_argument("--flex", action="store_true", help="ask for the half-price Flex tier first")
+  ap.add_argument("--strict", action="store_true", help="refuse a call that could cross the cost limit")
   ap.add_argument("--host", default="0.0.0.0")  # containers reach it over Docker's bridge
   ap.add_argument("--port", type=int, default=4000)
   a = ap.parse_args()
@@ -335,7 +373,7 @@ def main() -> None:
   key, upstream_key = os.environ.get("MODEL_PROXY_KEY", ""), os.environ.get("UPSTREAM_KEY", "").strip()
   if len(key) < 20 or not upstream_key:
     sys.exit("MODEL_PROXY_KEY (20 characters or more) and UPSTREAM_KEY are needed")
-  meter = Meter(price, a.max_cost, a.minutes, a.flex)
+  meter = Meter(price, a.max_cost, a.minutes, a.flex, a.strict)
   print(f"PLE_GATEWAY serving {a.model} on port {a.port}, limit ${a.max_cost:g}", flush=True)
   serve(a.host, a.port, handler(a.model, meter, key, upstream_key, UPSTREAM, judge=a.judge)).serve_forever()
 

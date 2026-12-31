@@ -5,7 +5,7 @@
 set -uo pipefail
 TASK=$1
 ENTRY="$GITHUB_WORKSPACE/entry" OUT="$RUNNER_TEMP/rounds"
-LOG=$(grep -rls "PLE_VERSION {" "$RUNNER_TEMP/run.log" runs 2>/dev/null | head -1)
+LOG=$(grep -rls "PLE_VERSIONS 1/" "$RUNNER_TEMP/run.log" runs 2>/dev/null | head -1)
 if [ -z "$LOG" ]; then echo "no kept versions in this run"; exit 0; fi
 mkdir -p "$OUT/built" "$OUT/graded"
 cp "$LOG" "$OUT/versions.log"

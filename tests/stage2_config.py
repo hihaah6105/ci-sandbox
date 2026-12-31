@@ -28,7 +28,7 @@ def choose(**given):
   shutil.copy(ROOT / "harness.py", top / "entry")
   vals = {k: str(v.get("default", "")) for k, v in inputs.items()} | {"config": "submission.stage2.yaml"} | given
   script = re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda m: vals[m[1]], step)
-  r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "PARTS_OFF": vals["parts_off"]}, capture_output=True, text=True)
+  r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "PARTS_OFF": vals["parts_off"], "AGENT_LIMIT": vals["max_cost"]}, capture_output=True, text=True)
   return top, r
 
 
@@ -42,7 +42,7 @@ check("Helium runs unchanged too, at its own price", named(low) == ("gemini-heli
 lines = lambda name: [l for l in (ROOT / name).read_text().splitlines() if not l.startswith("#")]
 check("the two entries differ in the model only", [a.split(":")[0] for a, b in zip(lines("submission.helium.yaml"), lines("submission.stage2.yaml"), strict=True) if a != b] == ["model_api"])
 low, r = choose(config="submission.helium.yaml", parts_off="improve", grade_rounds="on")
-check("a test can switch a part off and keep every version, and says so", "serve: env PLE_IMPROVE=off PLE_KEEP_VERSIONS=on /opt" in (low / "entry/submission.yaml").read_text() and "cannot be submitted" in r.stdout, r.stdout + r.stderr)
+check("a test can switch a part off, and says so", "serve: env PLE_IMPROVE=off /opt" in (low / "entry/submission.yaml").read_text() and "cannot be submitted" in r.stdout, r.stdout + r.stderr)
 for bad in ({"max_cost": "0"}, {"parts_off": "ruels"}, {"agent_minutes": "300"}, {"rate_rpm": "5"}):
   check(f"refused: {bad}", choose(**bad)[1].returncode != 0)
 def serve_line(**given):
@@ -53,7 +53,8 @@ def serve_line(**given):
 switches = set(re.findall(r"'(PLE_[A-Z_]+)'", (ROOT / "extension/settings.ts").read_text()))
 line, r = serve_line(parts_off="all")
 off = set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"}
-check("all = every part that settings.ts can switch off, and the note about apps", off == switches | {"PLE_APPS"}, off ^ switches)
+want = switches - {"PLE_KEEP_VERSIONS"} | {"PLE_APPS"}  # keeping versions changes nothing for the model
+check("all = every part that settings.ts can switch off, and the note about apps", off == want, off ^ want)
 line, r = serve_line(parts_off="rules, cases")
 check("two parts off, the others untouched", set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"} == {"PLE_SHOW_RULES", "PLE_CASES"}, line)
 check("refused: an unknown part", choose(config="submission.flash38.yaml", parts_off="ruels")[1].returncode != 0)

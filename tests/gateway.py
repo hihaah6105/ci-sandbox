@@ -52,8 +52,8 @@ google = gateway.serve("127.0.0.1", 0, Google)
 threading.Thread(target=google.serve_forever, daemon=True).start()
 
 
-def start(max_cost=100.0, minutes=0.0, judge=False, flex=False):
-  meter = gateway.Meter([.75, .075, 3.75], max_cost, minutes, flex)
+def start(max_cost=100.0, minutes=0.0, judge=False, flex=False, strict=False):
+  meter = gateway.Meter([.75, .075, 3.75], max_cost, minutes, flex, strict)
   s = gateway.serve("127.0.0.1", 0, gateway.handler(M, meter, KEY, REAL, f"http://127.0.0.1:{google.server_port}", pause=0.01, judge=judge))
   threading.Thread(target=s.serve_forever, daemon=True).start()
   SEEN.clear(); PLAN.clear()
@@ -94,6 +94,11 @@ check("the kit's reach test works", code == 200 and SEEN[-1][2]["reasoning_effor
 meter, url = start(max_cost=COST * 1.5)
 codes = [post(url + PATH, ASK)[0] for _ in range(4)]
 check("past the cost limit nothing more is sent", codes == [200, 200, 429, 429] and len(SEEN) == 2, codes)
+meter, url = start(max_cost=COST * 1.2, strict=True)
+codes = [post(url + PATH, ASK)[0] for _ in range(2)]
+check("strict: a call that could cross the limit is not sent", codes == [200, 429] and len(SEEN) == 1 and meter.cost < meter.max_cost and abs(meter.held) < 1e-9, (codes, meter.held))
+picture = {"contents": [{"parts": [{"inlineData": {"mimeType": "image/png", "data": "A" * 3_000_000}}]}], "generationConfig": {"maxOutputTokens": 1000}}
+check("strict: a picture counts as a picture, not as text", gateway.worst_cost(picture, [1, 1, 1]) < .007, gateway.worst_cost(picture, [1, 1, 1]))
 meter, url = start(minutes=1)
 post(url + PATH, ASK); meter.first -= 61
 check("past the time limit nothing more is sent", post(url + PATH, ASK)[0] == 429 and len(SEEN) == 1)

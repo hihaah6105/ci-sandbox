@@ -10,14 +10,23 @@
  *   3. One question is asked: is it right by the sources, can the design goal be
  *      met better, or does the reader get what was asked for?
  *   4. Code compares the new files with the best version. A round is undone if it
- *      lost or broke a file, made the files contradict each other, or names no
- *      source that can be found again. The model gets one chance to mend that.
- * It ends when a check by the sources changes nothing, after two undone rounds, or
- * when too little time or money is left for another round.
+ *      lost or broke a file, made the files contradict each other, names no source
+ *      that can be found again, or fails a check that the best version passes
+ *      (container/recheck.py). The model gets one chance to mend that.
+ * It ends when a check by the sources finds nothing more, after two undone rounds,
+ * when the rounds have cost as much as the work before them, or when time is short.
  *
- * An earlier version had a second model review the files once. Its revision fixed
- * 18 graded values and broke 13, which is why nothing here is kept unproven. What
- * code cannot see is a wrong method that quotes a real source.
+ * Why it is built this way:
+ *   - A checker with a fresh context gained more than asking the same conversation
+ *     to look again, at a lower cost. Most of the gain came in the first two rounds
+ *     (arXiv 2610.34577).
+ *   - Failures of runnable tests were the most useful feedback on hard problems;
+ *     comments without a run added little. Later rounds often lose what earlier
+ *     ones had, so the best version is kept (arXiv 2612.02313).
+ *   - A second look without new evidence also overturns right answers
+ *     (arXiv 2609.35832). Here one reviewer pass fixed 18 graded values and broke 13.
+ *   - A wrong test in the gate does harm (arXiv 2612.36177), so a source can overrule one.
+ * What code cannot see is a wrong method that quotes a real source.
  */
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {NOTES_DIR, log, logFailure, readText, runScript} from './bridge.ts';
@@ -26,11 +35,15 @@ import {consistencyProblems} from './consistency.ts';
 import {type Task, message} from './task.ts';
 
 const RECORD = `${NOTES_DIR}/improvements.json`;
-/** Above this share of the budget there is no room for another round and the final message. */
+/** Where the model writes the check of a round about the sources. */
+const CHECK = `${NOTES_DIR}/check.py`;
+/** Above this share of the time there is no room for another round and the final message. */
 const START_BELOW = 0.65;
 /** Above this share a faulty round is undone at once instead of being mended. */
 const MEND_BELOW = 0.9;
 const MAX_UNDONE = 2;
+/** The rounds may cost this many times what the work before them did. */
+const MAX_COST_RATIO = 1;
 const MAX_NOTES = 20_000; // characters
 const MAX_FILES_LISTED = 40;
 
@@ -38,6 +51,8 @@ export type Focus = 'sources' | 'goal' | 'reader';
 
 /** A task that wants something as low or as high as possible. */
 const GOAL = /\b(?:minimi[sz]\w*|maximi[sz]\w*|optimi[sz]\w*|optimum|optimal|lowest|cheapest|lightest|shortest|least[- ](?:cost|weight|expensive|time)|most (?:economical|efficient|cost[- ]effective)|as (?:low|small|short|light|cheap|high|few) as)\b/i;
+/** Files with values that a script can check. */
+const DATA = /\.(?:csv|tsv|xlsx|json|ifc|dxf|zip|py)$/i;
 const PROSE = /\.(?:docx|pdf|md|txt|html|pptx)$/i;
 
 export const hasGoal = (text: string): boolean => GOAL.test(text);
@@ -46,7 +61,9 @@ const QUESTIONS: Record<Focus, string> = {
 	sources:
 		`Question of this round: is every result right by the project's own sources?\n` +
 		`1. From the instruction and the project documents, list the requirements that decide a result. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere.\n` +
-		`2. Write a new script in ${NOTES_DIR} that opens the delivered files and works each of these out again from the original project files. Do not import, copy or read limits, factors or results from scripts, registers or notes you made before: take each from its source. Print one line for each requirement: the source, the worst case, the result, the limit, PASS or FAIL.\n` +
+		`2. Write ${CHECK}, a new script that works each of these out again from the original project files. Do not import, copy or read limits, factors or results from scripts, registers or notes you made before: take each from its source. ` +
+		`The script gets one argument, a folder, and reads the delivered files from that folder only, under the names listed above. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds. ` +
+		`Run it on the present files before you change anything: python3 ${CHECK} . (from the working folder). For each FAIL, read the source again first: the check can be the one that is wrong.\n` +
 		`3. For a memo, review or reply, do the same with its statements: each number, date, name and conclusion against the file it comes from, and what the sources say that the text leaves out or contradicts.`,
 	goal:
 		`Question of this round: can the design come closer to the goal that the task sets, with every rule still met?\n` +
@@ -69,6 +86,19 @@ interface Change {
 	was: string;
 	now: string;
 	source: string;
+	/** Id of an earlier check that the source shows to be wrong. */
+	check?: string;
+}
+/** What the model's own checks say about the files before and after the round. */
+export interface Rechecked {
+	written: boolean;
+	error: string;
+	checks: number;
+	/** It says the same without any file. */
+	blind: boolean;
+	fixed: [string, string][];
+	broke: [string, string][];
+	failing: [string, string][];
 }
 export interface Compared {
 	changed: string[];
@@ -82,13 +112,26 @@ export interface Compared {
 	kept: Change[];
 }
 
+const lines = (checks: [string, string][]): string => checks.map(([id, detail]) => `${id} (${detail})`).join('; ');
+
+/** What a round about the sources still owes its own check. */
+export function checkFaults(tests: Rechecked): string[] {
+	if (!tests.written) return [`There is no ${CHECK}, so nothing shows that the files are right by the sources.`];
+	if (tests.error) return [`${CHECK} gave no result on the delivered files: ${tests.error}.`];
+	if (tests.blind) return [`${CHECK} prints the same for an empty folder: it does not read the delivered files from its argument.`];
+	return tests.failing.length ? [`${CHECK} still fails: ${lines(tests.failing)}. Correct the files, or the check if the source shows that it is wrong, or say in the files that this is not met.`] : [];
+}
+
 /** What is wrong with a round. `serious` faults undo it; the others are only worth asking about. */
-export function roundFaults(found: Compared, contradictions: string[], before: number): {serious: string[]; others: string[]} {
+export function roundFaults(found: Compared, contradictions: string[], before: number, tests?: Rechecked): {serious: string[]; others: string[]} {
+	const overruled = new Set(found.kept.map((entry) => entry.check).filter(Boolean));
+	const broke = (tests?.broke ?? []).filter(([id]) => !overruled.has(id));
 	const serious = [
 		...found.removed.map((f) => `${f} is gone.`),
 		...found.shrunk.map((f) => `${f} lost more than half of its size.`),
 		...found.faults.map(([f, fault]) => `${f} ${fault}.`),
 		...(contradictions.length > before ? contradictions : []),
+		...(broke.length ? [`These checks passed before your changes and fail now: ${lines(broke)}. If a source shows that such a check is wrong, name it in an entry of the record: "check": its ID.`] : []),
 	];
 	if (!found.verified) {
 		serious.push(found.entries
@@ -113,6 +156,8 @@ export class Improver {
 	private unchecked = false;
 	private contradictions = 0;
 	private names: string[] = [];
+	/** Dollars spent before the first round. */
+	private workCost = 0;
 	private lastText = '';
 	/** The final message as it was before the first round. */
 	private firstMessage = '';
@@ -136,6 +181,7 @@ export class Improver {
 		if (!this.started) {
 			this.started = true;
 			this.firstMessage = this.lastText;
+			this.workCost = this.task.spent.usd;
 			if (!(await this.keepBest('first'))) return;
 			if (hasGoal(`${this.task.instruction}\n${this.task.brief}`)) this.waiting.push('goal');
 			if (this.names.some((f) => PROSE.test(f))) this.waiting.push('reader');
@@ -159,6 +205,21 @@ export class Improver {
 		return runScript<T>(this.task.relay, 'versions', {...this.task.outputArguments(), action, ...(keepVersions && {keep: true, usd}), ...more});
 	}
 
+	/** Runs the frozen checks, and in a round about the sources the new one too. */
+	private async recheck(focus: Focus): Promise<Rechecked | undefined> {
+		try {
+			return await runScript<Rechecked>(this.task.relay, 'recheck', {...this.task.outputArguments(), action: 'run', current: focus === 'sources'});
+		} catch (err) {
+			logFailure('PLE_IMPROVE', err);
+			return undefined;
+		}
+	}
+
+	/** The check of a finished round about the sources runs again in all later rounds. */
+	private async freeze(focus: Focus, tests?: Rechecked): Promise<void> {
+		if (focus === 'sources' && tests?.checks && !tests.blind) await runScript(this.task.relay, 'recheck', {action: 'freeze'});
+	}
+
 	private async keepBest(label: string): Promise<boolean> {
 		const saved = await this.run<Saved>('save', {label, message: this.lastText.slice(0, 8_000)});
 		if (!saved.ok) log('PLE_IMPROVE', {end: 'the files cannot be saved', ...saved});
@@ -169,25 +230,36 @@ export class Improver {
 	/** Compares the round's files with the best version. Returns a message if the model should mend them. */
 	private async judge(focus: Focus) {
 		const found = await this.run<Compared>('compare', {instruction: this.task.instruction});
+		const tests = await this.recheck(focus);
 		const changed = found.changed.length + found.added.length + found.removed.length;
-		const report = {round: this.rounds, focus, changed: found.changed.length, added: found.added.length, entries: found.entries, verified: found.verified, used: this.used()};
+		const report = {
+			round: this.rounds, focus, changed: found.changed.length, added: found.added.length, entries: found.entries, verified: found.verified,
+			checks: tests?.checks, fixed: tests?.fixed.length, broke: tests?.broke.length, failing: tests?.failing.length, used: this.used(),
+		};
+		// Only files with values need a script; a memo may be checked by reading.
+		const owed = focus === 'sources' && tests && (tests.written || this.names.some((f) => DATA.test(f))) ? checkFaults(tests) : [];
+		const mayAsk = !this.mended && this.task.spent.share() < MEND_BELOW;
 		if (!changed) {
+			if (owed.length && mayAsk) {
+				this.mended = true;
+				log('PLE_IMPROVE', {...report, result: 'to finish', faults: owed.map((f) => f.slice(0, 160))});
+				return this.ask(`You changed nothing, but this round is not finished:\n- ${owed.join('\n- ')}`);
+			}
 			await this.run('close');
+			await this.freeze(focus, tests);
 			this.open = undefined;
 			log('PLE_IMPROVE', {...report, result: 'nothing to change'});
 			return;
 		}
 		const contradictions = await consistencyProblems(this.task);
-		const {serious, others} = roundFaults(found, contradictions, this.contradictions);
-		if (serious.length + others.length && !this.mended && this.task.spent.share() < MEND_BELOW) {
+		const {serious, others} = roundFaults(found, contradictions, this.contradictions, tests);
+		others.push(...owed);
+		if (serious.length + others.length && mayAsk) {
 			this.mended = true;
 			log('PLE_IMPROVE', {...report, result: 'to mend', faults: [...serious, ...others].map((f) => f.slice(0, 160))});
-			return {
-				entries: [message('ple-improve-mend',
-					`Your changes in this round are not accepted yet:\n- ${[...serious, ...others].slice(0, 8).join('\n- ')}\n` +
-					`Mend this, or take back what you cannot support. ${recordRules()} Your next reply must call a tool. If it is still wrong when you stop, all files go back to how they were before this round.`)],
-				continue: true,
-			};
+			return this.ask(
+				`Your changes in this round are not accepted yet:\n- ${[...serious, ...others].slice(0, 8).join('\n- ')}\n` +
+				`Mend this, or take back what you cannot support. If it is still wrong when you stop, all files go back to how they were before this round.`);
 		}
 		if (serious.length) {
 			await this.run('restore', {label: `round ${this.rounds}, ${focus}, undone`});
@@ -197,6 +269,7 @@ export class Improver {
 			this.accepted.push(...found.kept);
 			this.contradictions = contradictions.length;
 			this.unchecked = true;
+			await this.freeze(focus, tests);
 			log('PLE_IMPROVE', {...report, result: 'kept'});
 		} else {
 			await this.run('restore');
@@ -205,19 +278,24 @@ export class Improver {
 		this.open = undefined;
 	}
 
+	private ask(text: string) {
+		return {entries: [message('ple-improve-mend', `${text}\n${recordRules()} Your next reply must call a tool.`)], continue: true};
+	}
+
 	private async begin() {
 		const focus = this.waiting.shift() ?? (this.unchecked ? 'sources' : undefined);
 		const end = !focus ? 'nothing left to improve'
 			: this.undone >= MAX_UNDONE ? 'two rounds undone'
 			: this.rounds >= this.task.settings.maxRounds ? 'all rounds used'
-			: this.task.spent.share() > START_BELOW ? 'budget'
+			: this.task.spent.share() > START_BELOW ? 'little time or money left'
+			: this.workCost > 0 && this.task.spent.usd - this.workCost >= MAX_COST_RATIO * this.workCost ? 'the rounds cost as much as the work before them'
 			: '';
 		if (!focus || end) {
-			log('PLE_IMPROVE', {end, rounds: this.rounds, kept: this.accepted.length, undone: this.undone, used: this.used()});
+			log('PLE_IMPROVE', {end, rounds: this.rounds, kept: this.accepted.length, undone: this.undone, used: this.used(), work_usd: round(this.workCost), rounds_usd: round(this.task.spent.usd - this.workCost)});
 			return;
 		}
 		if (focus === 'sources') this.unchecked = false;
-		await this.task.relay('exec', {command: `rm -f ${RECORD}`, timeout_sec: 30});
+		await this.task.relay('exec', {command: `rm -f ${RECORD} ${CHECK}`, timeout_sec: 30});
 		await this.run('open');
 		this.open = focus;
 		this.mended = false;
@@ -233,7 +311,7 @@ export class Improver {
 	}
 
 	private used(): number {
-		return Number(this.task.spent.share().toFixed(2));
+		return round(this.task.spent.share());
 	}
 
 	/** All that a round starts from. The project documents are still in the system prompt. */
@@ -255,11 +333,13 @@ export class Improver {
 			`Improvement round ${this.rounds}. Someone else made the delivered files. You check them, and you are answerable for what is wrong in them.\n\n${QUESTIONS[focus]}\n\n` +
 			`Then correct only what this has shown to be wrong or missing, at its cause, and write every file that depends on it again, archives included. Leave the rest as it is. Your next reply must call a tool.\n` +
 			`${recordRules()}\n` +
-			`The files are compared with the version from before this round. If a file is lost or broken, if files contradict each other, or if no entry holds up, everything goes back. ` +
+			`The files are compared with the version from before this round. If a file is lost or broken, if files contradict each other, if a check that passed fails, or if no entry holds up, everything goes back. ` +
 			`If nothing is wrong, change nothing and stop: that is a good result. Do not send or change anything in the task's live apps. Stop with a short text reply.`
 		);
 	}
 }
+
+const round = (n: number): number => Number(n.toFixed(2));
 
 function recordRules(): string {
 	return (

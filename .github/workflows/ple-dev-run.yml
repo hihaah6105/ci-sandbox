@@ -48,7 +48,7 @@ on:
           (needs MODAL_GEMMA_URL and MODAL_GEMMA_KEY). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
           submission.helium.yaml (PAID, Gemini Helium, for tests and dev artifacts) and
           submission.stage2.yaml (PAID, Gemini 4 Neon, the Stage 2 entry) run the entry as committed, so
-          their artifacts can be submitted, unless parts_off or grade_rounds changes the entry.
+          their artifacts can be submitted, unless parts_off changes the entry.
         required: true
         default: submission.yaml
         type: choice
@@ -90,9 +90,13 @@ on:
         required: false
         default: ''
       max_cost:
-        description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and the paid Gemini configs). For helium use 4.50 or more: the harness plans with 4.00. The judge is extra. 0 = no limit.'
+        description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and the paid Gemini configs). The judge is extra. 0 = no limit. Not used with shared_cost.'
         required: true
         default: '1.00'
+      shared_cost:
+        description: 'submission.helium.yaml and submission.stage2.yaml only. One limit in US dollars for all tasks together, agent and grading. The tasks run one after another in the order given; each may use all that is left, and a task does not start when too little is left. 0 = max_cost for each task instead.'
+        required: false
+        default: '0'
       flex:
         description: 'submission.helium.yaml and submission.stage2.yaml only. on = ask for the half-price Flex tier first; a refused or slow call is sent again at the normal price.'
         required: false
@@ -112,7 +116,7 @@ on:
           - '3'
           - '4'
       grade_rounds:
-        description: 'Also grade the files as they were before each improvement round, to see what every round did to the score. The agent does not run again; the judge is called for each version. The artifacts of such a run cannot be submitted.'
+        description: 'Also grade the files as they were before each improvement round, to see what every round did to the score. The agent does not run again; the judge is called for each version.'
         required: false
         default: 'off'
         type: choice
@@ -157,7 +161,8 @@ jobs:
       # Cloud *project*, not per key or per job, and a single task measured
       # 178K input tokens in 77 s (~139K TPM). Two jobs would sit over the cap
       # and spend the run retrying 429s.
-      max-parallel: ${{ fromJson(inputs.parallel || '1') }}
+      # A shared limit needs the bill of one task before the next one starts.
+      max-parallel: ${{ fromJson(inputs.shared_cost == '0' && inputs.parallel || '1') }}
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Free disk space
@@ -180,6 +185,40 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: entry
+
+      # Before anything is built or spent. Fails, and with it the job, if a task
+      # before this one did not say what it cost, or if too little is left.
+      - name: Read what the tasks before this one cost
+        if: inputs.shared_cost != '0'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: spent-*
+          path: ${{ runner.temp }}/spent-before
+
+      - name: Work out what this task may cost
+        env:
+          BEFORE: ${{ strategy.job-index }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python3 - "${{ inputs.shared_cost }}" "${{ inputs.config }}" "$ATTEMPT" <<'PY'
+          import sys
+          cost, config, attempt = float(sys.argv[1]), sys.argv[2], sys.argv[3]
+          if not 0 <= cost <= 20:
+            sys.exit("::error::shared_cost must be 0 to 20")
+          if cost and config not in ("submission.helium.yaml", "submission.stage2.yaml"):
+            sys.exit("::error::shared_cost works for submission.helium.yaml and submission.stage2.yaml only")
+          if cost and attempt != "1":
+            sys.exit("::error::start a new run: a repeated job does not know what the first try cost")
+          PY
+          if [ "${{ inputs.shared_cost }}" = 0 ]; then
+            echo "AGENT_LIMIT=${{ inputs.max_cost }}" >> "$GITHUB_ENV"
+            echo "JUDGE_LIMIT=${{ inputs.grade_rounds == 'on' && '2.00' || '0.50' }}" >> "$GITHUB_ENV"
+          else
+            mkdir -p "$RUNNER_TEMP/spent-before"
+            LEFT=$(python3 entry/tools/shared_limit.py left "${{ inputs.shared_cost }}" "$BEFORE" "$RUNNER_TEMP/spent-before") || exit 1
+            echo "this task may use \$$LEFT for the agent, and up to \$0.90 for grading"
+            { echo "AGENT_LIMIT=$LEFT"; echo "JUDGE_LIMIT=0.90"; echo "PLE_STRICT=on"; } >> "$GITHUB_ENV"
+          fi
 
       - name: Check out the PLE competition kit
         uses: actions/checkout@v4
@@ -242,9 +281,9 @@ jobs:
           # The harness runs in a container that only receives what the kit puts
           # there, so settings exported on the runner do not reach it. They travel
           # in the serve command itself.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.rate_rpm }}" "${{ inputs.config }}" "${{ inputs.max_cost }}" "$PARTS_OFF" "${{ inputs.grade_rounds }}" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.rate_rpm }}" "${{ inputs.config }}" "$AGENT_LIMIT" "$PARTS_OFF" <<'PY'
           import datetime, io, re, sys
-          steps, minutes, rpm, config, cost, off, rounds = sys.argv[1:8]
+          steps, minutes, rpm, config, cost, off = sys.argv[1:7]
           cost = float(cost)
           if not 0 <= cost <= 20:
             sys.exit("::error::max_cost must be 0 to 20")
@@ -272,7 +311,7 @@ jobs:
           if model:
             # tools/gateway.py keeps the cost and time limits outside the entry, so
             # that it runs as submitted. Prices: harness.py has the same table.
-            prices = dict(re.findall(r'"(gemini-[\w.-]+)": \([\d.]+, "([\d.,]+)"\)', io.open("harness.py", encoding="utf8").read()))
+            prices = dict(re.findall(r'"(gemini-[\w.-]+)": "([\d.,]+)"', io.open("harness.py", encoding="utf8").read()))
             if model[1] not in prices:
               sys.exit(f"::error::no price for {model[1]} in harness.py")
             if cost == 0:
@@ -283,7 +322,7 @@ jobs:
               sys.exit("::error::agent_minutes must be 1 to 170 with this config")
             io.open("../gateway.price", "w").write(prices[model[1]])
             io.open("../gateway.model", "w").write(model[1])
-            changes = [f"{SWITCHES[p]}=off" for p in off] + ["PLE_KEEP_VERSIONS=on"] * (rounds == "on")
+            changes = [f"{SWITCHES[p]}=off" for p in off]
             if changes:
               print("::notice::the entry is changed for this test, so its artifacts cannot be submitted")
               s = io.open("submission.yaml", encoding="utf8").read()
@@ -444,12 +483,12 @@ jobs:
           # address lookup. Price: gemini-3.5-flash-lite (see above). Grading one
           # run costs well under $0.50.
           if [ "${{ inputs.judge }}" != "self-hosted-gemma" ]; then
-            start_gateway judge 0.30,0.03,2.50 "${{ inputs.grade_rounds == 'on' && '2.00' || '0.50' }}" "$JUDGE_MODEL"
+            start_gateway judge 0.30,0.03,2.50 "$JUDGE_LIMIT" "$JUDGE_MODEL"
           fi
           if [ -f "$GITHUB_WORKSPACE/gateway.model" ]; then
-            PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}" "$(cat "$GITHUB_WORKSPACE/gateway.model")"
+            PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "$AGENT_LIMIT" "${{ inputs.agent_minutes }}" "$(cat "$GITHUB_WORKSPACE/gateway.model")"
           fi
-          bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "${{ inputs.max_cost }}"
+          bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "$AGENT_LIMIT"
           # The kit ends with a commit-readiness check that fails here because
           # this dev repo gitignores artifacts/ and we only ran one task. That
           # is a packaging complaint, not a task failure, so judge the job on
@@ -471,6 +510,7 @@ jobs:
           TASK: ${{ matrix.task }}
         run: |
           mkdir -p "$RUNNER_TEMP/score"
+          python3 entry/tools/shared_limit.py spent "$TASK" "$RUNNER_TEMP" > "$RUNNER_TEMP/score/spent.json"
           grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/gateway.log" 2>/dev/null | tail -1 | sed 's/^/agent: /' || true
           grep -h '^PLE_GATEWAY ' "$RUNNER_TEMP/judge.log" 2>/dev/null | tail -1 | sed 's/^/judge: /' || true
           if grep -rqs "PLE_RESUME free_tier_stop" "$RUNNER_TEMP/run.log" kit/runs; then
@@ -503,6 +543,16 @@ jobs:
           print(json.dumps(out, indent=2))
           json.dump(out, open(os.path.join(os.environ["RUNNER_TEMP"], "score", "score.json"), "w"))
           PY
+
+      # The next task of a run with a shared limit does not start without this.
+      - name: Upload what the task cost
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spent-${{ matrix.task }}
+          path: ${{ runner.temp }}/score/spent.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Lock the results
         if: always()
@@ -551,17 +601,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: score-*
+          pattern: s[cp]*-*
           path: all
       - name: Build summary
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import glob, json
           rows = [json.load(open(p)) for p in sorted(glob.glob("all/**/score.json", recursive=True))]
-          print("## PLE dev run\n\n| task | score |\n|---|---:|")
+          bills = {b["task"]: b["agent"] + b["judge"] for b in (json.load(open(p)) for p in glob.glob("all/**/spent.json", recursive=True))}
+          print("## PLE dev run\n\n| task | score | paid models, US dollars |\n|---|---:|---:|")
           for r in rows:
-              print(f"| {r['task']} | {'NO SCORE: ' + r['kind'] if r['score'] is None else r['score']} |")
+              print(f"| {r['task']} | {'NO SCORE: ' + r['kind'] if r['score'] is None else r['score']} | {bills.get(r['task'], 0):.2f} |")
           got = [r["score"] for r in rows if r["score"] is not None]
           if got:
-              print(f"| **mean of {len(got)} scored, {len(rows) - len(got)} unscored** | **{sum(got) / len(got):.4f}** |")
+              print(f"| **mean of {len(got)} scored, {len(rows) - len(got)} unscored** | **{sum(got) / len(got):.4f}** | {sum(bills.values()):.2f} |")
           PY

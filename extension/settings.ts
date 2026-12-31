@@ -41,7 +41,7 @@ export interface Settings {
 	/** Rounds that improve the finished files, kept only if they hold up. */
 	improve: boolean;
 	maxRounds: number;
-	/** Development: every version is kept, so that each round can be graded. */
+	/** Every version goes to the run log at the end, so that each round can be graded. */
 	keepVersions: boolean;
 	/** One notice when most of the time or money is used. */
 	wrapUp: boolean;
@@ -52,7 +52,7 @@ export interface Settings {
 	resumeWaitMs: number;
 	/** Development: stop at once if the key turns out to be on the free tier. */
 	requirePaid: boolean;
-	/** Dollars a task should cost: wrap_up.ts tells the model in time. 0 is no budget. */
+	/** Development: dollars a task may cost. wrap_up.ts tells the model in time. 0 is no limit. */
 	budget: number;
 	/** Dollars per million fresh input, cached input and output tokens. */
 	price: number[];
@@ -87,7 +87,7 @@ export function readSettings(env: Env = process.env): Settings {
 		draftReminder: on('PLE_DRAFT'),
 		improve: on('PLE_IMPROVE'),
 		maxRounds: count(env.PLE_IMPROVE_ROUNDS, 6),
-		keepVersions: env.PLE_KEEP_VERSIONS === 'on',
+		keepVersions: on('PLE_KEEP_VERSIONS'),
 		wrapUp: on('PLE_WRAPUP'),
 		resume: on('PLE_RESUME'),
 		maxResumes: count(env.PLE_RESUME_MAX, 10),

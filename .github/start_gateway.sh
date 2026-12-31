@@ -1,6 +1,7 @@
 # Sourced by the workflow: starts copies of tools/gateway.py.   Needs GEMINI_API_KEY.
 #   start_gateway model PRICE MAX_COST MINUTES MODEL    the kit's MODEL_PROXY_ settings
 #   PLE_FLEX=on asks for the half-price Flex tier first.
+#   PLE_STRICT=on refuses a call that could cross MAX_COST.
 #   start_gateway judge PRICE MAX_COST JUDGE_MODEL    the JUDGE_ settings
 GATEWAY_PIDS=""
 trap 'kill $GATEWAY_PIDS 2>/dev/null' EXIT
@@ -16,6 +17,7 @@ start_gateway() {
     port=${PLE_GATEWAY_PORT:-4000} log="$RUNNER_TEMP/gateway.log"
     set -- "$2" "$3" --model "$model" --minutes "$last"
     if [ "${PLE_FLEX:-off}" = on ]; then set -- "$@" --flex; fi
+    if [ "${PLE_STRICT:-off}" = on ]; then set -- "$@" --strict; fi
   fi
   url="http://localhost:$port"
   UPSTREAM_KEY="$GEMINI_API_KEY" MODEL_PROXY_KEY="$key" python3 "$GITHUB_WORKSPACE/entry/tools/gateway.py" \
