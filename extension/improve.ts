@@ -90,7 +90,8 @@ const QUESTIONS: Record<Focus, string> = {
 		`1. For each FAIL, read the source again first: the check can be the one that is wrong. Then correct the files, or the check.\n` +
 		`2. Compare your list in ${RULES} with the delivered files, texts included: each number, date, name and conclusion, and what the sources say that the files leave out or contradict.\n` +
 		`3. List every assumption, method and formula that the results rest on. Where a source gives one, the files must use that one. Where none does, the files must say that it is an assumption, and why it is on the safe side.\n` +
-		`4. The maker's notes and scripts may be opened to understand a difference. They are not a source.`,
+		`4. If a register of constraints or requirements is delivered, a rule that the design follows counts only if the register names its document, clause and value. Compare ${RULES} with it, line by line. Add a row for each rule that applies, is met and has none, codes and tables that a method rests on included. Correct a row whose clause or value is not what the document says. Look every clause up; never cite from memory. For a rule that is not met, correct the design first.\n` +
+		`5. The maker's notes and scripts may be opened to understand a difference. They are not a source.`,
 	goal:
 		`Question of this round: can the design come closer to the goal that the task sets, with every rule still met?\n` +
 		`1. State the goal as one number, computed the way the task defines it, and its value in the delivered files. If the task names a target or reference that the design already meets, and nothing says that going further counts, change nothing and stop.\n` +

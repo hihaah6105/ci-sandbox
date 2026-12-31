@@ -67,7 +67,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
-| `citations` | `PLE_CITE` | `citations.ts`, `check_citations.py` | Asks once for register rows for the binding sentences that have none, and sends back clause numbers that the document does not hold. |
+| `citations` | `PLE_CITE` | `citations.ts`, `check_citations.py` | Hints, given only when the work goes back for another reason: sentences of the project's own documents without a register row, and clause numbers that a document's text lacks. The comparison that counts is in the inspection round, where the inspector's own list of rules is held against the register. |
 | `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. |
 | `blind` | `PLE_BLIND` | `improve.ts` | Keeps the results and the maker's notes closed to the inspector until its check is written. Off, it may see them: this measures what the blindness is worth. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |

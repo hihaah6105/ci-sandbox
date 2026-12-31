@@ -4,11 +4,14 @@
 A design can follow a rule and still get no credit for it, because a requirement
 counts only if the register names its document, clause and value. For a register,
 that is a delivered table with a document and a clause column, this finds:
-  uncited  binding sentences with a number or a ban that no row covers
+  uncited  binding sentences of the project's own documents that no row covers
   wrong    rows whose clause number is nowhere in the project document they name
 
-It compares wording and numbers, not meaning. An uncited sentence may not apply
-to the design, so the solver decides; only it can say whether the design follows it.
+It compares wording and numbers, not meaning, so both are hints. On two saved
+designs with full registers none of 24 uncited sentences was a real gap, most of them
+from long national codes, and 4 clauses called wrong stood in headings that the text
+layer of the PDF lacks. Long documents are left out since, and nothing here is worth
+a round of its own.
 """
 import os
 import re
@@ -24,10 +27,13 @@ REGISTER = re.compile(r"regist|requirement|constraint|compliance", re.I)
 # 4.2, 3.7.9, UG-27, C4, 5(b); at the start of a line it names the clause that follows.
 LABEL = r"(?:[A-Z]{1,4}[-.]?)?\d+(?:[.-]\d+)*[A-Za-z]?"
 OPENING = re.compile(r"^[\s#*|>-]*(?:(?:section|clause|article|paragraph|part|note|rule|cl\.?|§)\s*)?(%s)(?:[.):]|\s|\|)" % LABEL, re.I)
-DOTTED = re.compile(r"(?<!\w)(?<!\.)\d+(?:\.\d+)+(?!(?:\w|\.)*\d)")
+DOTTED = re.compile(r"(?<!\w)(?<!\d\.)\d+(?:\.\d+)+(?!(?:\w|\.)*\d)")
+CONTENTS = re.compile(r"\.{4}|(?:\. ){4}")  # the leaders of a table of contents
 HEADING_UNIT = re.compile(r"^\s*(?:mm|cm|m|km|in|ft|kg|lb|kn|kpa|mpa|psi|kw|kv|v|a|hp|hz|days?|hours?|h|min|s|%)\b", re.I)
-MOST = 40  # uncited rules shown
-MOST_OF_ONE = 8  # from one document, while others wait
+MOST = 15  # uncited rules shown
+MOST_OF_ONE = 5  # from one document, while others wait
+LONGEST_OWN = 80_000  # characters; what is longer is a national code or a handbook
+SAME_WORDS = 0.6  # of the longer words of a rule, in one row
 SHOW = 260  # characters of one rule
 ENOUGH_TEXT = 1500  # characters; a scan with a few words cannot show that a clause is missing
 
@@ -65,7 +71,7 @@ def rules_of(text):
                 clause = opening.group(1).rstrip(".")
             sentence = re.sub(r"\s+", " ", part).strip(" |-*#")
             body = sentence[len(clause):] if clause and sentence.startswith(clause) else sentence
-            if len(body) >= 20 and rule_sentences.BINDING.search(body) and rule_sentences.HARD.search(body):
+            if len(body) >= 20 and not CONTENTS.search(body) and rule_sentences.BINDING.search(body) and rule_sentences.HARD.search(body):
                 out.append((clause, sentence))
     return out
 
@@ -95,14 +101,19 @@ def rows_by_document(documents, found):
     return rows, fits
 
 
+def words(text):
+    return {w for w in re.findall(r"[a-z]{4,}", text.lower())}
+
+
 def covered(clause, sentence, rows):
-    """Does one of the document's rows hold the clause or, if none is known, the number?"""
+    """Does one of the document's rows hold the rule's number, its clause or most of its words?"""
+    said = words(sentence)
     want = numbers(sentence[len(clause):] if sentence.startswith(clause) else sentence)
-    token = re.compile(r"(?<!\w)(?<!\.)%s(?!\w|\.\d)" % re.escape(clause), re.I) if clause else None
+    token = re.compile(r"(?<!\w)(?<!\d\.)%s(?!\w|\.\d)" % re.escape(clause), re.I) if clause else None
     for _, cited, _, text in rows:
         has = numbers(text)
         same = any(abs(h - w) <= 1e-3 * abs(w) for w in want for h in has)
-        if same or token and token.search(cited) and not want:
+        if same or token and token.search(cited) and not want or said and len(said & words(text)) >= SAME_WORDS * len(said):
             return True
     return False
 
@@ -110,23 +121,23 @@ def covered(clause, sentence, rows):
 def uncited(documents, rows, fits):
     waiting = []
     for i, doc in enumerate(documents):
-        if register_cover.TABULAR.search(doc["name"]):
+        if register_cover.TABULAR.search(doc["name"]) or len(doc["text"]) > LONGEST_OWN:
             continue
         mine = [row for row, places in zip(rows, fits) if i in places]
         found = [(c, s) for c, s in rules_of(doc["text"]) if not covered(c, s, mine)]
         # The solver has shown which documents matter by citing them.
         if found:
-            waiting.append((not mine, doc["name"], found))
-    waiting.sort(key=lambda w: w[0])
+            waiting.append((not mine, len(doc["text"]), doc["name"], found))
+    waiting.sort(key=lambda w: w[:3])
     out, seen = [], set()
     for turn in range(0, MOST, MOST_OF_ONE):
-        for _, name, found in waiting:
+        for _, _, name, found in waiting:
             batch = found[turn:turn + MOST_OF_ONE]
             for clause, sentence in batch:
                 if plain(sentence) not in seen and len(out) < MOST:
                     seen.add(plain(sentence))
                     out.append([name, clause, sentence[:SHOW]])
-    total = sum(len(found) for _, _, found in waiting)
+    total = sum(len(found) for *_, found in waiting)
     return out, total
 
 

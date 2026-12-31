@@ -66,7 +66,7 @@ ok("1 the prompt holds the working method, the project file and its rule",
    all(x in prompt for x in ("Working method", "Project file inventory", "shall not exceed 15 ft")), prompt[:800])
 ok("2 a lost reply is followed by a request to carry on", any("was cut off by a connection error" in s for s in SEEN), logs[-1500:])
 ok("3 a table without rows is reported on the write itself", any("has a header but no data rows" in s for s in SEEN), logs[-1500:])
-ok("4 a stop without the memo is sent back", any("check 1 of 3" in s and "memo.md does not exist" in s for s in SEEN), logs[-1500:])
+ok("4 a stop without the memo is sent back", any("(check 1)" in s and "memo.md does not exist" in s for s in SEEN), logs[-1500:])
 ok("5 the reader gets the last reply, not the talk about the checklist", answer.startswith("The memo is in output/memo.md"), answer)
 ok("6 the script was used up and no part failed", not SCRIPT and " failed:" not in logs, (SCRIPT, logs[-1500:]))
 

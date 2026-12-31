@@ -152,7 +152,7 @@ class StopCheck {
 		if (items) problems.push(...(await this.checklistProblems(items)));
 		else problems.push({kind: 'exists', text: `${error} Write it now, covering everything the instruction asks for, then do the open items.`});
 		problems.push(...(await consistencyProblems(this.task)).map(problem('agree')));
-		problems.push(...(await citationProblems(this.task, !this.contentsChecked)).map(problem('sources')));
+		problems.push(...(await citationProblems(this.task, !this.contentsChecked)).map(minor('sources')));
 		let texts = '';
 		if (!this.contentsChecked) {
 			this.contentsChecked = true;

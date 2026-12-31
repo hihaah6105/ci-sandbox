@@ -4,9 +4,10 @@
  *
  * A design can follow a rule and still lose its credit, because a requirement counts
  * only with its document, clause and value. container/check_citations.py compares the
- * register with the project documents, and the solver, who knows the design, decides
- * for each sentence that is left. It costs no call of its own when the work goes back
- * for another reason too. Whether it raises the score is not measured yet.
+ * register with the project documents, and the solver, who knows the design, decides.
+ * Most hints were false alarms on two saved designs, so they never cause a round of
+ * their own. The real comparison is in improve.ts: the inspector's own list of rules
+ * against the register. Whether either raises the score is not measured yet.
  */
 import {log, logFailure, runScript} from './bridge.ts';
 import type {Task} from './task.ts';
@@ -31,13 +32,13 @@ export async function citationProblems(task: Task, complete: boolean): Promise<s
 		const out: string[] = [];
 		if (wrong.length) {
 			out.push(
-				`These register rows cite a clause number that the text of the document does not hold. Open the document and correct the clause; if the rule is not in it, remove the row:\n` +
+				`These register rows cite a clause number that is not in the text copy of the document. It can stand in a heading or a picture that the copy lacks, so look at the page. Correct the row only if the clause is really wrong:\n` +
 				wrong.slice(0, MAX_WRONG).map(([, document, clause]) => `  - ${document}: ${clause}`).join('\n'));
 		}
 		if (complete && uncited.length) {
 			out.push(
 				`A requirement that your design follows counts only if the register names its document, its clause and its value. ` +
-				`Code found no register row for these binding sentences (${uncited.length} of ${total}${total > uncited.length ? '; look for others of their kind in the same documents' : ''}). Go through them in one pass, with one script that adds the rows:\n` +
+				`Code matched no register row to these sentences (${uncited.length} of ${total}). Many may not apply or stand there in other words, so go through them in one pass:\n` +
 				`  - It applies and the design meets it: add a row with the document, the clause as the document numbers it, the value and what it binds. Look the clause up; never cite from memory.\n` +
 				`  - It applies and the design does not meet it: correct the design first, then add the row.\n` +
 				`  - It does not apply, or another document governs: leave it out.\n` +
