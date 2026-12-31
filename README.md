@@ -52,7 +52,7 @@ files with the instruction, the project files, the tool log or each other.
 
 ## Parts and switches
 
-All parts are on by default. `PLE_...=off` turns one off, which is how the effect of
+All parts but the improvement rounds are on by default. `PLE_...=off` turns one off, which is how the effect of
 each on score and cost is measured. The dev workflow does it with `parts_off`.
 
 | Name in `parts_off` | Variable | Code | What it does |
@@ -68,7 +68,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
 | `citations` | `PLE_CITE` | `citations.ts`, `check_citations.py` | Hints, given only when the work goes back for another reason: sentences of the project's own documents without a register row, and clause numbers that a document's text lacks. The comparison that counts is in the inspection round, where the inspector's own list of rules is held against the register. |
-| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. |
+| `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. Off unless `PLE_IMPROVE=on`. |
 | `blind` | `PLE_BLIND` | `improve.ts` | Keeps the results and the maker's notes closed to the inspector until its check is written. Off, it may see them: this measures what the blindness is worth. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
 | `write_check` | `PLE_WRITECHECK` | `write_check.ts`, `check_written.py`, `file_faults.py` | Broken, empty or misplaced files, reported on the write itself. |
@@ -88,7 +88,9 @@ workflow; `PLE_KEEP_VERSIONS=off` stops that.
 described and what they cost. They do not yet show that any part raises the score.
 The first graded rounds (Gemini 4 Helium, one task) cost $3.23 and left its score at 0.
 An inspection with a script found 11 and 12 of 15 broken rules on one saved design for
-about $1 each; whether the solver then repairs them is not shown.
+about $1 each; whether the solver then repairs them is not shown. On roof-deck-design the
+work before any round used up the $4 limit. A round costs a third to a half of a further task,
+and no gain was seen, so the rounds are off by default.
 
 What is spent on the rounds is held down where no gain was seen: no work on the goal while
 the round's own check still fails, and no second inspection when the frozen checks pass.

@@ -72,7 +72,7 @@ ok("6 the script was used up and no part failed", not SCRIPT and " failed:" not 
 
 # A second run, with the improvement rounds. The first one keeps a supported change,
 # the second is undone, and the run ends with a message about the kept files.
-os.environ.pop("PLE_IMPROVE")
+os.environ["PLE_IMPROVE"] = "on"
 RECORD, QUOTE = "/tmp/ple_notes/improvements.json", "head loss of a pump line shall not exceed 15 ft"
 BETTER = MEMO.replace("12.5", "11.9")
 

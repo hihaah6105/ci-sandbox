@@ -19,8 +19,8 @@ import sys
 # is 0.40, because its last calls can cross it; one grading has cost under 0.01), and
 # 0.50 for one call whose cache was lost (see tools/gateway.py).
 KEPT_BACK = 1.00
-# The official Pi starter spent about 2.30 a task on Gemini Helium.
-WORTH_A_START = 1.50
+# The official Pi starter spent about 2.30 a task on Gemini Helium; a run cut off early is wasted.
+WORTH_A_START = 2.00
 BILL = re.compile(r'^PLE_GATEWAY (\{.*"cost".*\})', re.M)
 
 

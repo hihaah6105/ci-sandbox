@@ -38,7 +38,7 @@ export async function cleanContainer() {
 
 /** A task as the extension makes it. `known` sets what the inventory would have found. */
 export function makeTask(workdir, env = {}, known = {}) {
-  return Object.assign(new Task(known.relay ?? relay, workdir, env), known);
+  return Object.assign(new Task(known.relay ?? relay, workdir, {PLE_IMPROVE: 'on', ...env}), known);
 }
 
 /** Collects the handlers that a part registers, and fires events at them. */
