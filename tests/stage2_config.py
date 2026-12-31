@@ -50,6 +50,20 @@ def serve_line(**given):
   return next(l for l in (top / "entry/submission.yaml").read_text().splitlines() if l.startswith("serve:")), r
 
 
+limits = next(s for s in flow["jobs"]["run-task"]["steps"] if s.get("name") == "Work out what this task may cost")["run"]
+def limit(**given):
+  vals = {k: str(v.get("default", "")) for k, v in inputs.items()} | given
+  out = pathlib.Path(tempfile.mkdtemp()) / "env"
+  script = re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda m: vals[m[1]], limits)
+  r = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT.parent, env={**os.environ, "GITHUB_ENV": str(out), "ATTEMPT": "1"}, capture_output=True, text=True)
+  return r.returncode, out.read_text() if out.exists() else r.stdout
+
+
+saved = {"inspect_run": "123", "config": "submission.helium.yaml", "max_cost": "1.50"}
+check("inspecting a saved design has a hard limit", limit(**saved) == (0, "AGENT_LIMIT=1.50\nJUDGE_LIMIT=0.05\nPLE_STRICT=on\n"), limit(**saved))
+check("and refuses other modes and models", all(limit(**saved | bad)[0] == 1 for bad in ({"shared_cost": "3"}, {"grade_rounds": "on"}, {"regrade_run": "1"}, {"config": "submission.yaml"})))
+
+
 switches = set(re.findall(r"'(PLE_[A-Z_]+)'", (ROOT / "extension/settings.ts").read_text()))
 line, r = serve_line(parts_off="all")
 off = set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"}

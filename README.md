@@ -46,7 +46,7 @@ files with the instruction, the project files, the tool log or each other.
 | `extension/` | The parts that run beside Pi. `task.ts` holds what is known about the task, `settings.ts` every switch, `bridge.ts` the only way to run a script in the task container. |
 | `container/` | Python scripts that run in the task container, where the files are. They need only the standard library and use openpyxl, pymupdf, ezdxf, pillow, poppler and LibreOffice when present. `common.py` decides which files are deliverables, zip members included. |
 | `tests/` | Offline tests. No model and no network. |
-| `tools/` | Development: `gateway.py` keeps cost and time limits outside the entry, `shared_limit.py` divides one limit among several tasks, `rounds.py` shows what each improvement round did to the score, `judge_audit.py` looks for credit that a rubric judge gave without evidence. |
+| `tools/` | Development: `gateway.py` keeps cost and time limits outside the entry, `shared_limit.py` divides one limit among several tasks, `rounds.py` shows what each improvement round did to the score, `inspect_saved.py` and `inspect_saved.ts` run only the inspector on the saved design of an earlier run (`inspect_run` in the workflow), `judge_audit.py` looks for credit that a rubric judge gave without evidence. |
 | `pacer.py`, `modal_gemma/`, `lightning_gemma/` | Development: free-tier pacing, and our own server for Gemma 4. |
 | `submission.yaml`, `submission.*.yaml` | Entries for different models. `submission.stage2.yaml` (Gemini 4 Neon) is the one to submit, `submission.helium.yaml` makes tests and dev artifacts. They differ in the model only. |
 

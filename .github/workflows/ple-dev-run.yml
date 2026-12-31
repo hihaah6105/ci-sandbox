@@ -127,6 +127,10 @@ on:
         description: 'Grade the saved files of an earlier run again, without running the agent: the number after /actions/runs/ in its address. Use the same task and config. Empty = a normal run.'
         required: false
         default: ''
+      inspect_run:
+        description: 'submission.helium.yaml and submission.stage2.yaml only. Inspect the saved design of this earlier run instead of solving the task: the inspector writes its check, code runs it, and the run ends. parts_off=blind shows it the work of the solver first. Needs shared_cost 0; max_cost is then a hard limit. Empty = a normal run.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -210,7 +214,14 @@ jobs:
           if cost and attempt != "1":
             sys.exit("::error::start a new run: a repeated job does not know what the first try cost")
           PY
-          if [ "${{ inputs.shared_cost }}" = 0 ]; then
+          if [ -n "${{ inputs.inspect_run }}" ]; then
+            if [ "${{ inputs.shared_cost }}" != 0 ] || [ -n "${{ inputs.regrade_run }}" ] || [ "${{ inputs.grade_rounds }}" = on ]; then
+              echo "::error::inspect_run needs shared_cost 0, no regrade_run and grade_rounds off"; exit 1
+            fi
+            case "${{ inputs.config }}" in submission.helium.yaml|submission.stage2.yaml) ;; *) echo "::error::inspect_run does not work with this config"; exit 1 ;; esac
+            # The files stay as they were, so their grade is known. The kit grades them all the same.
+            { echo "AGENT_LIMIT=${{ inputs.max_cost }}"; echo "JUDGE_LIMIT=0.05"; echo "PLE_STRICT=on"; } >> "$GITHUB_ENV"
+          elif [ "${{ inputs.shared_cost }}" = 0 ]; then
             echo "AGENT_LIMIT=${{ inputs.max_cost }}" >> "$GITHUB_ENV"
             echo "JUDGE_LIMIT=${{ inputs.grade_rounds == 'on' && '2.00' || '0.50' }}" >> "$GITHUB_ENV"
           else
@@ -440,6 +451,19 @@ jobs:
           TASK: ${{ matrix.task }}
           OLD_RUN: ${{ inputs.regrade_run }}
         run: bash "$GITHUB_WORKSPACE/entry/.github/fetch_run.sh" "$OLD_RUN" "$TASK"
+
+      # Before the model starts, in a copy of the entry that cannot be submitted.
+      - name: Put a saved design in the place of the solver
+        if: inputs.inspect_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS_PASSWORD: ${{ secrets.RESULTS_PASSWORD }}
+          TASK: ${{ matrix.task }}
+          OLD_RUN: ${{ inputs.inspect_run }}
+        run: |
+          bash entry/.github/fetch_run.sh "$OLD_RUN" "$TASK" "$RUNNER_TEMP/saved_run"
+          python3 entry/tools/inspect_saved.py entry "$RUNNER_TEMP/saved_run/kit/runs" "$TASK"
+          rm -r "$RUNNER_TEMP/saved_run"
 
       - name: Run the task
         working-directory: kit

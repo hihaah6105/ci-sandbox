@@ -93,6 +93,7 @@ def run(args):
                 fixed[name] = detail
             elif not passed and was:
                 broke[name] = detail
+    every = args.get("every")  # tools/inspect_saved.ts counts all items
     said, error = jobs[-1][1].result() if current else ({}, "")
     blind = bool(said) and nothing.result()[0] == said  # the same lines without any file
     failing = {name: detail for name, (passed, detail) in said.items() if not passed}
@@ -103,7 +104,8 @@ def run(args):
         "written": bool(current), "error": error, "checks": len(said),
         "blind": blind,
         "fixed": listed(fixed), "broke": listed(broke), "failing": listed(failing),
-        "verdicts": [[name, "PASS" if ok else "FAIL", detail[:120]] for name, (ok, detail) in said.items()][:60],
+        # The harness reads at most 100 KB of output.
+        "verdicts": [[name[:60], "PASS" if ok else "FAIL", detail[:40 if every else 120]] for name, (ok, detail) in said.items()][:800 if every else 60],
     }
 
 
