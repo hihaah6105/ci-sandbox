@@ -79,7 +79,7 @@ const INSPECT =
 	`1. From the instruction and the project documents, write ${RULES}: one line for each requirement that decides a result, with its limit or its answer, the file and clause it comes from, and what it applies to. Look first for those that apply to every row, element or section at once: one that is missed there is wrong everywhere. ` +
 	`Assume nothing: a value, method or formula without a source is marked OPEN. For a memo, review or reply, work out the answers yourself and write them there.\n` +
 	`2. If results can be checked by a script, write ${CHECK} with the write tool. It works each requirement out again from the original project files, by the method the source gives. ` +
-	`It gets one argument, a folder, and reads the delivered files from that folder only, under the names below. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds.\n${CHECKING}\n` +
+	`It gets one argument, a folder, and reads the delivered files from that folder only, under the names below. The files of a delivered archive are unpacked beside it there. For each requirement it prints one line: ID | PASS or FAIL | the source, the worst case, its value and the limit. It must end within 30 seconds.\n${CHECKING}\n` +
 	`Do not run it on the delivered files. Stop with a short text reply when both are written: code then runs the check and shows you the outcome.`;
 
 const QUESTIONS: Record<Focus, string> = {
@@ -154,7 +154,7 @@ const lines = (checks: [string, string][]): string => checks.map(([id, detail]) 
 /** What a round about the sources still owes its own check. */
 export function checkFaults(tests: Rechecked): string[] {
 	if (!tests.written) return [`There is no ${CHECK}, so nothing shows that the files are right by the sources.`];
-	if (tests.error) return [`${CHECK} gave no result on the delivered files: ${tests.error}.`];
+	if (tests.error) return [`${CHECK} did not finish on the delivered files: ${tests.error}.`];
 	if (tests.blind) return [`${CHECK} prints the same for an empty folder: it does not read the delivered files from its argument.`];
 	return tests.failing.length ? [`${CHECK} still fails: ${lines(tests.failing)}. Correct the files, or the check if the source shows that it is wrong, or say in the files that this is not met.`] : [];
 }
@@ -320,7 +320,7 @@ export class Improver {
 		const tests = await this.recheck('sources');
 		const outcome: string[] = [];
 		if (!tests?.written) outcome.push(`There is no ${CHECK}. If the files hold results that a script can check, write it now.`);
-		else if (tests.error) outcome.push(`${CHECK} gave no result on the delivered files: ${tests.error}. Mend it first.`);
+		else if (tests.error) outcome.push(`${CHECK} did not finish on the delivered files: ${tests.error}. Mend it first.`);
 		else {
 			outcome.push(tests.failing.length ? `FAIL: ${lines(tests.failing)}` : `All ${tests.checks} checks pass.`);
 			outcome.push(...(tests.blind ? checkFaults(tests) : await this.spoil(tests)));
@@ -329,7 +329,7 @@ export class Improver {
 		log('PLE_INSPECT', {round: this.rounds, checks: tests?.checks, failing: tests?.failing.length, error: tests?.error, refused: this.refused, blind: this.task.settings.blindInspector, usd: round(this.task.spent.usd - this.roundStart), used: this.used()});
 		for (const verdict of tests?.verdicts ?? []) log('PLE_VERDICT', [this.rounds, ...verdict]);
 		return {
-			entries: [message('ple-improve-open', `The delivered files are open. Code ran ${CHECK} on them:\n- ${outcome.join('\n- ')}\nTo run it yourself: python3 ${CHECK} . (from the working folder)\n\n${this.roundText('sources')}`)],
+			entries: [message('ple-improve-open', `The delivered files are open. Code ran ${CHECK} on them:\n- ${outcome.join('\n- ')}\nTo run it yourself on the present files: python3 ${SCRIPTS_DIR}/recheck.py\n\n${this.roundText('sources')}`)],
 			continue: true,
 		};
 	}

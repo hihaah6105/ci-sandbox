@@ -115,7 +115,7 @@ class File:
 def main(args):
     started = time.monotonic()
     late = lambda: time.monotonic() - started > SECONDS - recheck.SECONDS
-    delivered = [(recheck.versions.shown(p, args), p) for p in common.deliverable_files(args)]
+    delivered = recheck.with_members([(recheck.versions.shown(p, args), p) for p in common.deliverable_files(args)])
     files = []
     for shown, path in delivered:
         if shown.lower().endswith((".csv", ".json")) and os.path.getsize(path) <= MAX_BYTES:

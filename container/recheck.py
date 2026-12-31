@@ -11,11 +11,17 @@ script is frozen, out of the model's reach, and runs again in every later round.
 The first argument is an object with `action`:
   run     the outcomes; with `current`, CHECK is run beside the frozen scripts
   freeze  CHECK joins the frozen scripts
+Without an argument it runs CHECK on the files as they are now and shows all it
+prints. That is for the model: its own folder may hold an archive only.
+
+Every script gets a folder with the delivered files, and the members of a delivered
+archive unpacked beside it.
 
 A script can hold the same mistake as the files. That is why the model can overrule
 a frozen check, but only with a quote from a source (see versions.py).
 """
 import concurrent.futures
+import json
 import os
 import re
 import shutil
@@ -27,9 +33,21 @@ import versions
 
 CHECK = common.NOTES + "/check.py"
 FROZEN = os.path.join(versions.STATE, "checks")
+ARGUMENTS = os.path.join(versions.STATE, "check_arguments.json")
 SECONDS = 30  # for one run of one script
 MAX_FROZEN = 3  # the newest; every script runs twice in at most three pairs
 LINE = re.compile(r"^[^\w\n]*([^|\n]{1,100}?)[^\S\n]*\|[^\w\n]*(PASS|FAIL)(?:ED)?\b[^\w\n]*(.*)$", re.M | re.I)
+
+
+def with_members(files):
+    """The files, and the members of each zip as if it were unpacked where it is."""
+    out = dict(files)
+    for shown, path in files:
+        if shown.lower().endswith(".zip"):
+            for member, copy in common.unpack(path):
+                name = os.path.normpath(os.path.join("/", member.replace("\\", "/"))).lstrip("/")
+                out.setdefault(os.path.join(os.path.dirname(shown), name), copy)
+    return list(out.items())
 
 
 def lay_out(name, files):
@@ -37,20 +55,24 @@ def lay_out(name, files):
     top = os.path.join(common.WORK, "check_" + name)
     shutil.rmtree(top, ignore_errors=True)
     os.makedirs(top)
-    for shown, path in files:
+    for shown, path in with_members(files):
         to = os.path.join(top, shown.lstrip("/"))
         os.makedirs(os.path.dirname(to), exist_ok=True)
         shutil.copy2(path, to)
     return top
 
 
-def outcomes(script, folder, workdir):
-    """({id: (passed, detail)}, what the script said if it gave no such line)."""
+def execute(script, folder, workdir):
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    return subprocess.run(
+        ["timeout", "-k", "2", str(SECONDS), sys.executable, "-W", "ignore", script, folder],
+        cwd=workdir, env=env, capture_output=True, timeout=SECONDS + 10, check=False)
+
+
+def outcomes(script, folder, workdir):
+    """({id: (passed, detail)}, why the script did not finish or gave no such line)."""
     try:
-        run = subprocess.run(
-            ["timeout", "-k", "2", str(SECONDS), sys.executable, "-W", "ignore", script, folder],
-            cwd=workdir, env=env, capture_output=True, timeout=SECONDS + 10, check=False)
+        run = execute(script, folder, workdir)
     except (OSError, subprocess.SubprocessError) as e:
         return {}, type(e).__name__
     rows = {}
@@ -58,12 +80,27 @@ def outcomes(script, folder, workdir):
         passed = verdict.upper() == "PASS"
         if name not in rows or not passed:  # one failure among several lines counts
             rows[name] = (passed, detail.strip()[:200])
+    said = run.stderr.decode("utf8", "replace").strip().splitlines()
+    if run.returncode == 124:
+        return rows, f"it did not end within {SECONDS} seconds"
+    # Many scripts end with an exit code when a check fails. Only a crash is an error:
+    # one printed five lines, crashed at the first real check and looked finished.
+    if any(line.startswith("Traceback") for line in said):
+        return rows, f"it stopped after {len(rows)} checks: {said[-1][:200]}"
     if rows:
         return rows, ""
-    if run.returncode == 124:
-        return {}, f"it did not end within {SECONDS} seconds"
-    said = run.stderr.decode("utf8", "replace").strip().splitlines()
     return {}, said[-1][:200] if said else "it printed no line of the form ID | PASS | detail"
+
+
+def try_out():
+    """What the model sees when it runs its check itself."""
+    args = common.read_json(ARGUMENTS, None)
+    if not args or not os.path.isfile(CHECK):
+        return f"There is no {CHECK} yet."
+    folder = lay_out("own", [(versions.shown(p, args), p) for p in common.deliverable_files(args)])
+    done = execute(CHECK, folder, args["workdir"])
+    shutil.rmtree(folder, ignore_errors=True)
+    return (done.stdout + done.stderr).decode("utf8", "replace") + f"exit code {done.returncode}"
 
 
 def frozen_scripts():
@@ -75,6 +112,7 @@ def frozen_scripts():
 
 def run(args):
     workdir = args["workdir"]
+    common.store(ARGUMENTS, json.dumps(args).encode())
     before = lay_out("before", [(versions.shown(p, args), copy) for p, copy in versions.best_files()])
     after = lay_out("after", [(versions.shown(p, args), p) for p in common.deliverable_files(args)])
     empty = lay_out("empty", [])
@@ -122,4 +160,7 @@ def freeze():
 
 if __name__ == "__main__":
     given = common.arguments()
-    common.result(freeze() if given["action"] == "freeze" else run(given))
+    if not given:
+        print(try_out())
+    else:
+        common.result(freeze() if given["action"] == "freeze" else run(given))

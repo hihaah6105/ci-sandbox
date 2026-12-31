@@ -76,9 +76,9 @@ export function registerInspection(pi: ExtensionAPI, task: Task, saved = SAVED):
 		if (over || !(cut || event.outcome === 'completed')) return;
 		try {
 			const found = await runScript<Rechecked>(task.relay, 'recheck', {...task.outputArguments(), action: 'run', current: true, every: true});
-			if (!cut && (!found.written || found.error) && retries++ < RETRIES) {
+			if (!cut && (!found.written || found.error || found.blind) && retries++ < RETRIES) {
 				log('PLE_INSPECTION', {retry: retries, written: found.written, error: found.error});
-				const fault = found.written ? `${NOTES_DIR}/check.py gave no result on the delivered files: ${found.error}.` : `There is no ${NOTES_DIR}/check.py yet.`;
+				const fault = found.blind && !found.error ? `${NOTES_DIR}/check.py prints the same for an empty folder: it does not read the delivered files from its argument.` : found.written ? `${NOTES_DIR}/check.py did not finish on the delivered files: ${found.error}.` : `There is no ${NOTES_DIR}/check.py yet.`;
 				return {entries: [message('ple-inspection', `${fault} Mend this, then stop with a short text reply. Your next reply must call a tool.`)], continue: true};
 			}
 			over = true;

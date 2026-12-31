@@ -10,6 +10,8 @@ import os
 import re
 
 import common
+import recheck
+import versions
 
 MAX_EACH = 1_500  # characters for one file
 MAX_BYTES = 10_000_000
@@ -54,8 +56,8 @@ def layout(shown, path):
 
 def main(args):
     out = []
-    # Members of an archive are listed as archive::member.
-    for shown, path in common.deliverables(args):
+    # Members of an archive are listed where the check finds them (see recheck.py).
+    for shown, path in recheck.with_members([(versions.shown(p, args), p) for p in common.deliverable_files(args)]):
         try:
             text = layout(shown, path) if os.path.getsize(path) <= MAX_BYTES else ""
         except Exception:  # pylint: disable=broad-except  # any broken file: its name is enough
