@@ -7,6 +7,7 @@ scripts knows a task: they read the project files, the files the model wrote
 and what the harness passes in.
 """
 import base64
+import filecmp
 import hashlib
 import json
 import os
@@ -182,6 +183,30 @@ def deliverables(args):
                 content.add(digest)
                 out.append((name, path))
     return out[:MAX_DELIVERABLES]
+
+
+def outdated(files):
+    """[(archive, member, file)]: a loose file that is newer than the archive holding its old text.
+
+    `files` is [(name, path)]. Members whose name is not unique in the archive are left out.
+    """
+    out = []
+    loose = {}
+    for name, path in files:
+        loose.setdefault(os.path.basename(name), []).append((name, path))
+    for shown, archive in files:
+        if not archive.lower().endswith(".zip"):
+            continue
+        members = {}
+        for member, copy in unpack(archive):
+            members.setdefault(os.path.basename(copy), []).append((member, copy))
+        for base, found in members.items():
+            beside = loose.get(base, [])
+            if len(found) != 1 or len(beside) != 1 or os.path.getmtime(beside[0][1]) <= os.path.getmtime(archive):
+                continue
+            if not filecmp.cmp(found[0][1], beside[0][1], shallow=False):
+                out.append((shown, found[0][0], beside[0][0]))
+    return out
 
 
 def text_of(path):

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contradictions between or inside the deliverables.
 
-Three kinds can be seen without the project documents:
+Four kinds can be seen without the project documents:
   1. two tables that share a name-like key (B-01, or C1 with a stage) give
      different values for the same fact;
   2. a DXF drawing of a table lacks rows of it or shows other numbers;
-  3. a schedule books one crew, skid or unit for two rows at the same time.
+  3. a schedule books one crew, skid or unit for two rows at the same time;
+  4. an archive holds an older copy of a file that was changed beside it.
 Prose columns are not compared. Numbers agree after rounding or within 1%.
 """
 import csv
@@ -344,9 +345,17 @@ def overlaps(tables):
     return probs
 
 
+def old_members(args):
+    """Often only the archive is graded, so a repair that stays outside it is lost."""
+    files = [(os.path.relpath(p, args["workdir"]), p) for p in common.deliverable_files(args)]
+    return ["%s still holds an old %s: %s was changed after it was packed. Pack the archive again" % found
+            for found in common.outdated(files)][:2]
+
+
 def main():
-    tables, drawings = gather(common.deliverables(common.arguments()))
-    common.result((compare_tables(tables) + compare_drawings(tables, drawings) + overlaps(tables))[:6])
+    args = common.arguments()
+    tables, drawings = gather(common.deliverables(args))
+    common.result((old_members(args) + compare_tables(tables) + compare_drawings(tables, drawings) + overlaps(tables))[:6])
 
 
 if __name__ == "__main__":

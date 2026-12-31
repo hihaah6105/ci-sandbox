@@ -125,6 +125,7 @@ def main(args):
                 continue
     folders = queue.Queue()
     tops = [recheck.lay_out(f"spoil_{i}", delivered) for i in range(2)]
+    files = [f for f in files if os.path.isfile(os.path.join(tops[0], f.shown.lstrip("/")))]
     for top in tops:
         folders.put(top)
     passing = {k for k, (ok, _) in recheck.outcomes(recheck.CHECK, tops[0], args["workdir"])[0].items() if ok}

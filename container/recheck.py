@@ -40,13 +40,19 @@ LINE = re.compile(r"^[^\w\n]*([^|\n]{1,100}?)[^\S\n]*\|[^\w\n]*(PASS|FAIL)(?:ED)
 
 
 def with_members(files):
-    """The files, and the members of each zip as if it were unpacked where it is."""
-    out = dict(files)
-    for shown, path in files:
+    """The files, and the members of each zip as if it were unpacked where it is.
+
+    A member replaces a loose file of its name: the archive is what gets graded.
+    """
+    out, archives = dict(files), [(shown, path, 0) for shown, path in files]
+    for shown, path, depth in archives:
         if shown.lower().endswith(".zip"):
             for member, copy in common.unpack(path):
                 name = os.path.normpath(os.path.join("/", member.replace("\\", "/"))).lstrip("/")
-                out.setdefault(os.path.join(os.path.dirname(shown), name), copy)
+                name = os.path.join(os.path.dirname(shown), name)
+                out[name] = copy
+                if not depth:  # an archive in an archive is unpacked too, but no deeper
+                    archives.append((name, copy, 1))
     return list(out.items())
 
 
@@ -57,8 +63,11 @@ def lay_out(name, files):
     os.makedirs(top)
     for shown, path in with_members(files):
         to = os.path.join(top, shown.lstrip("/"))
-        os.makedirs(os.path.dirname(to), exist_ok=True)
-        shutil.copy2(path, to)
+        try:
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy2(path, to)
+        except OSError as e:  # an archive can use one name for a file and a folder
+            print("left out:", shown, e)
     return top
 
 
@@ -97,10 +106,12 @@ def try_out():
     args = common.read_json(ARGUMENTS, None)
     if not args or not os.path.isfile(CHECK):
         return f"There is no {CHECK} yet."
-    folder = lay_out("own", [(versions.shown(p, args), p) for p in common.deliverable_files(args)])
+    files = [(versions.shown(p, args), p) for p in common.deliverable_files(args)]
+    folder = lay_out("own", files)
     done = execute(CHECK, folder, args["workdir"])
     shutil.rmtree(folder, ignore_errors=True)
-    return (done.stdout + done.stderr).decode("utf8", "replace") + f"exit code {done.returncode}"
+    old = "".join(f"\n{archive} still holds an old {member}: pack it again." for archive, member, _ in common.outdated(files))
+    return (done.stdout + done.stderr).decode("utf8", "replace") + f"exit code {done.returncode}{old}"
 
 
 def frozen_scripts():
