@@ -21,7 +21,7 @@ writeFileSync(WD + '/specs/23_25_16_Cleaning.txt', 'Velocity shall be at least 5
 const handlers = {};
 const pi = {on: (e, h) => (handlers[e] ??= []).push(h)};
 const fire = async (e, ev) => { let out; for (const h of handlers[e] ?? []) { const r = await h(ev); if (r) out = r; } return out; };
-const env = {PLE_CHECKLIST_SENDBACKS: '9', PLE_FINAL: 'off'};  // no mode/inventory variables, as in the official runner; more send-backs so every case can be checked
+const env = {PLE_CHECKLIST_SENDBACKS: '9', PLE_FINAL: 'off', PLE_IMPROVE: 'off'};  // no mode/inventory variables, as in the official runner; more send-backs so every case can be checked
 const task = makeTask(WD, env);
 registerInventory(pi, task);
 registerStopCheck(pi, task);

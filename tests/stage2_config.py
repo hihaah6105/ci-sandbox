@@ -1,4 +1,4 @@
-"""The workflow's stage2 choice: the entry stays exactly as committed, the
+"""The workflow's paid entries (Helium, Neon): the entry stays exactly as committed, the
 gateway starts, and the official kit accepts the settings.
 
 Usage: python3 tests/stage2_config.py [KIT_DIR]     No model, no network.
@@ -25,6 +25,7 @@ def choose(**given):
   (top / "entry").mkdir()
   for f in ROOT.glob("submission*.yaml"):
     shutil.copy(f, top / "entry")
+  shutil.copy(ROOT / "harness.py", top / "entry")
   vals = {k: str(v.get("default", "")) for k, v in inputs.items()} | {"config": "submission.stage2.yaml"} | given
   script = re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda m: vals[m[1]], step)
   r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "GITHUB_WORKSPACE": str(top), "PARTS_OFF": vals["parts_off"]}, capture_output=True, text=True)
@@ -34,8 +35,15 @@ def choose(**given):
 top, r = choose()
 same = (top / "entry/submission.yaml").read_bytes() == (ROOT / "submission.stage2.yaml").read_bytes()
 check("the entry is byte for byte the one we would submit", r.returncode == 0 and same, r.stderr)
-check("the price reaches the gateway", re.fullmatch(r"[\d.]+,[\d.]+,[\d.]+", (top / "gateway.price").read_text()))
-for bad in ({"max_cost": "0"}, {"parts_off": "rules"}, {"agent_minutes": "300"}):
+named = lambda t: ((t / "gateway.model").read_text(), (t / "gateway.price").read_text())
+check("Neon's name and price reach the gateway", named(top) == ("gemini-4-neon", "3.00,0.15,15.00"), named(top))
+low, r = choose(config="submission.helium.yaml")
+check("Helium runs unchanged too, at its own price", named(low) == ("gemini-helium", "1.50,0.075,7.50") and (low / "entry/submission.yaml").read_bytes() == (ROOT / "submission.helium.yaml").read_bytes(), r.stderr)
+lines = lambda name: [l for l in (ROOT / name).read_text().splitlines() if not l.startswith("#")]
+check("the two entries differ in the model only", [a.split(":")[0] for a, b in zip(lines("submission.helium.yaml"), lines("submission.stage2.yaml"), strict=True) if a != b] == ["model_api"])
+low, r = choose(config="submission.helium.yaml", parts_off="improve", grade_rounds="on")
+check("a test can switch a part off and keep every version, and says so", "serve: env PLE_IMPROVE=off PLE_KEEP_VERSIONS=on /opt" in (low / "entry/submission.yaml").read_text() and "cannot be submitted" in r.stdout, r.stdout + r.stderr)
+for bad in ({"max_cost": "0"}, {"parts_off": "ruels"}, {"agent_minutes": "300"}, {"rate_rpm": "5"}):
   check(f"refused: {bad}", choose(**bad)[1].returncode != 0)
 def serve_line(**given):
   top, r = choose(config="submission.flash38.yaml", **given)
@@ -55,7 +63,7 @@ check("other choices still get their settings", "PLE_MAX_COST_USD=1 " in (other 
 temp = tempfile.mkdtemp()
 (top / "entry/tools").symlink_to(ROOT / "tools")
 script = f"""set -eo pipefail; source {ROOT}/.github/start_gateway.sh
-start_gateway judge 0.30,0.03,2.50 0.5 gemini-3.5-flash-lite; start_gateway model 0.75,0.075,3.75 1 60
+start_gateway judge 0.30,0.03,2.50 0.5 gemini-3.5-flash-lite; start_gateway model 1.50,0.075,7.50 1 60 gemini-helium
 code() {{ curl -s --noproxy localhost -o /dev/null -w "%{{http_code}} " -H "Authorization: Bearer $2" -d '{{"model":"other"}}' $1/chat/completions; }}
 code $MODEL_PROXY_URL/v1 wrong; code $JUDGE_BASE_URL wrong; code $MODEL_PROXY_URL/v1 $MODEL_PROXY_KEY; code $JUDGE_BASE_URL $JUDGE_API_KEY
 echo; echo $JUDGE_BASE_URL $JUDGE_MODEL"""
@@ -70,5 +78,5 @@ if len(sys.argv) > 1:
   sub = spec.load(top / "entry") if hasattr(spec, "load") else None
   run = kit_check.runtime(sub, {"MODEL_PROXY_URL": "http://localhost:4000", "MODEL_PROXY_KEY": "k" * 48})
   check("the kit sends Pi to the gateway, by the official name",
-        run.env["GOOGLE_GEMINI_BASE_URL"] == "http://host.docker.internal:4000" and run.env["MODEL_NAME"] == "gemini-3.8-flash" and run.exceptions == ["host.docker.internal:4000"], run)
+        run.env["GOOGLE_GEMINI_BASE_URL"] == "http://host.docker.internal:4000" and run.env["MODEL_NAME"] == "gemini-4-neon" and run.exceptions == ["host.docker.internal:4000"], run)
 sys.exit(1 if fails else 0)

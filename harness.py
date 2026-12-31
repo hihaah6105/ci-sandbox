@@ -33,6 +33,7 @@ custom `model` provider with `UNKNOWN_MODEL` limits.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import pathlib
@@ -96,6 +97,22 @@ KNOWN_MODELS = {
     "gemini-4-hydrogen": GEMINI_4,
     "gemini-helium": GEMINI_4,
 }
+# What a task should cost, in dollars, and the price per million fresh input, cached
+# input and output tokens (Google Cloud price page, 31 Dec 2026, standard tier).
+# Nothing is cut off at the budget: extension/wrap_up.ts tells the model in time,
+# and extension/improve.ts starts no further round. It is about 1.6 times what the
+# official Pi starter spent on a task of the dev set. A model that is not listed
+# has only the time limit. PLE_BUDGET_USD and PLE_PRICE override this.
+BUDGETS = {
+    "gemini-4-neon": (14.0, "3.00,0.15,15.00"),
+    "gemini-4-hydrogen": (6.0, "1.50,0.075,7.50"),
+    "gemini-helium": (4.0, "1.50,0.075,7.50"),
+    "gemini-3.8-flash": (4.0, "1.50,0.15,7.50"),
+}
+# versions.py runs after Pi: longest time for it, and how much of the kept
+# versions goes to the log (the kit keeps 8 million characters of a run).
+SETTLE_SEC = 60
+MAX_KEPT_CHARS = 5_000_000
 NOTE = (
     "You are working on an engineering task. Your tools act on the task's Linux"
     " container, whose working directory is {workdir}; it has no internet"
@@ -227,6 +244,7 @@ class Run:
   def __init__(self, session: taskbridge.Session, model: str):
     self.session, self.model, self.replies = session, model, 0
     self.cost, self.over_budget = 0.0, asyncio.Event()
+    self.answered, self.in_rounds = False, False
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -237,13 +255,12 @@ class Run:
     kind, message = event.get("type"), event.get("message") or {}
     if kind == "message_end" and message.get("role") == "assistant":
       self.replies += 1
+      blocks = message.get("content") or []
       text = "\n".join(
-          b.get("text", "")
-          for b in message.get("content") or []
-          if b.get("type") == "text"
+          b.get("text", "") for b in blocks if b.get("type") == "text"
       )
-      if text.strip():
-        self.session.final_message = text.strip()
+      self.keep_message(
+          text.strip(), any(b.get("type") == "toolCall" for b in blocks))
       if message.get("stopReason") == "error":
         await self.session.log(
             f"pi: model error: {message.get('errorMessage')}"
@@ -265,12 +282,32 @@ class Run:
           output_tokens=u.get("output", 0),
           cache_read_tokens=u.get("cacheRead", 0),
       )
+    elif kind == "entry_appended":
+      sent = (event.get("entry") or {}).get("customType")
+      if sent in ("ple-improve", "ple-final"):
+        self.in_rounds = sent == "ple-improve"
     elif kind == "tool_execution_start":
       await self.session.log(
           f"pi: {event.get('toolName')} {json.dumps(event.get('args'))[:300]}"
       )
     elif kind in ("auto_retry_start", "compaction_start"):
       await self.session.log(f"pi: {kind} {json.dumps(event)[:300]}")
+
+  def keep_message(self, text: str, working: bool) -> None:
+    """Keeps the reply that the reader should get if the run ended now.
+
+    That is the last one meant to end the work. What the model says between tool
+    calls counts only until there is such a reply, and what it says in the
+    improvement rounds is about the rounds, so it never counts.
+
+    Args:
+      text: Text of the reply.
+      working: Whether the reply also calls a tool.
+    """
+    if not text or self.in_rounds or (working and self.answered):
+      return
+    self.session.final_message = text
+    self.answered = self.answered or not working
 
   async def on_line(self, line: bytes) -> None:
     """Parses a raw stdout line from Pi as JSON and forwards it to `on_event`.
@@ -312,6 +349,51 @@ async def until_over_budget(run: Run, work: Any) -> Any:
     if not task.done():
       task.cancel()
       await asyncio.wait({task})
+
+
+def set_budget(env: dict[str, str], model: str) -> None:
+  """Gives the extension the soft budget and the prices of the model."""
+  budget, price = BUDGETS.get(model, (0.0, ""))
+  if MAX_COST > 0:  # Dev: there is nothing to spend past the hard limit
+    budget, price = min(budget or MAX_COST, MAX_COST), os.environ["PLE_PRICE"]
+  if budget:
+    env.setdefault("PLE_BUDGET_USD", f"{budget:g}")
+    env["PLE_PRICE"] = env.get("PLE_PRICE") or price
+
+
+async def settle(session: taskbridge.Session) -> None:
+  """Puts the best files back if the run was cut off inside an improvement round."""
+  data = base64.b64encode(b'{"action": "settle"}').decode()
+  script = "/tmp/ple_harness/versions.py"
+  try:
+    out = await session.exec(
+        f"test ! -f {script} || PYTHONUTF8=1 python3 -W ignore {script} {data}",
+        timeout_sec=SETTLE_SEC)
+    if '"restored": true' in (out.get("output") or ""):
+      await session.log("PLE_IMPROVE cut off in a round: the best version is back")
+    if os.environ.get("PLE_KEEP_VERSIONS") == "on":
+      await log_versions(session)
+  except Exception as exc:  # pylint: disable=broad-except
+    # The files are graded as they are, whatever went wrong here.
+    await session.log(f"PLE_IMPROVE failed: settle, {str(exc)[:300]}")
+
+
+async def log_versions(session: taskbridge.Session) -> None:
+  """Dev: copies every kept version into the run log for tools/rounds.py."""
+  folder, sent = "/tmp/ple_harness/versions/history", 0
+  index = (await session.read_file(f"{folder}/index.jsonl")).decode()
+  for line in index.splitlines():
+    row = json.loads(line)
+    name = f"{row['version']:02d}"
+    text = base64.b64encode(
+        await session.read_file(f"{folder}/{name}.tgz")).decode()
+    row["too_large"] = sent + len(text) > MAX_KEPT_CHARS
+    if not row["too_large"]:
+      sent += len(text)
+      pieces = [text[i:i + 1600] for i in range(0, len(text), 1600)]
+      for i, piece in enumerate(pieces, 1):
+        await session.log(f"PLE_SAVE {name} {i}/{len(pieces)} {piece}")
+    await session.log("PLE_VERSION " + json.dumps(row))
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -391,6 +473,7 @@ async def solve(session: taskbridge.Session) -> str:
           "--append-system-prompt",
           note(session),
       ]
+      set_budget(env, model)
       left = session.time_left()
       if left is not None:
         # The draft reminder and the last checks share out the time that is left.
@@ -410,6 +493,7 @@ async def solve(session: taskbridge.Session) -> str:
               log_prefix="pi: ",
           ),
       )
+      await settle(session)
   if MAX_COST > 0:
     await session.log(f"dev: agent cost ${run.cost:.2f} of ${MAX_COST:.2f}")
   if not run.replies:

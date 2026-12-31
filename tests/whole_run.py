@@ -141,6 +141,7 @@ SCRIPT[:] = [
     "The memo is in output/memo.md: line P-2 loses 12.5 ft, below the 15 ft of spec.txt.",
 ]
 session = Session(work, ASK)
+os.environ["PLE_IMPROVE"] = "off"
 answer = asyncio.run(harness.solve(session))
 logs = "\n".join(session.logs)
 prompt = SEEN[0]
@@ -151,5 +152,78 @@ ok("3 a table without rows is reported on the write itself", any("has a header b
 ok("4 a stop without the memo is sent back", any("check 1 of 3" in s and "memo.md does not exist" in s for s in SEEN), logs[-1500:])
 ok("5 the reader gets the last reply, not the talk about the checklist", answer.startswith("The memo is in output/memo.md"), answer)
 ok("6 the script was used up and no part failed", not SCRIPT and " failed:" not in logs, (SCRIPT, logs[-1500:]))
+
+# A second run, with the improvement rounds. The first one keeps a supported change,
+# the second is undone, and the run ends with a message about the kept files.
+os.environ.pop("PLE_IMPROVE")
+os.environ["PLE_KEEP_VERSIONS"] = "on"
+RECORD, QUOTE = "/tmp/ple_notes/improvements.json", "head loss of a pump line shall not exceed 15 ft"
+BETTER = MEMO.replace("12.5", "11.9")
+
+
+def change(now, quote):
+  return write(RECORD, json.dumps({"changes": [{"file": "output/memo.md", "was": "12.5", "now": now, "source": "spec.txt", "quote": quote}]}))
+
+
+def start(script):
+  for folder in ("/tmp/ple_notes", "/tmp/ple_harness", str(work / "output")):
+    shutil.rmtree(folder, ignore_errors=True)
+  SEEN.clear()
+  SCRIPT[:] = [("read", {"path": "spec.txt"}), write("output/memo.md", MEMO),
+               write("/tmp/ple_notes/checklist.json", json.dumps({"items": [item]})),
+               "First message: P-2 loses 12.5 ft.", *script]
+  return Session(work, ASK)
+
+
+def text_of_memo():
+  return (work / "output/memo.md").read_text()
+
+
+session = start([
+    write("output/memo.md", BETTER), change("11.9", QUOTE), "Round one is done.",
+    write("output/memo.md", MEMO.replace("12.5", "3.3")), "Round two is done.", "I will not mend it.",
+    "The sources hold.",
+    "Last message: P-2 loses 11.9 ft."])
+answer = asyncio.run(harness.solve(session))
+logs = "\n".join(session.logs)
+rounds = [i for i, s in enumerate(SEEN) if "Improvement round 1" in s]
+ok("7 a round starts from a clean page that still holds the task and the rules",
+   rounds and "First message" not in SEEN[rounds[0]] and ASK in SEEN[rounds[0]] and "Working method" in SEEN[rounds[0]]
+   and "shall not exceed 15 ft" in SEEN[rounds[0]], (rounds, SEEN[rounds[0]][-3000:] if rounds else logs[-2000:]))
+ok("8 the supported change is kept and the unsupported one undone", text_of_memo() == BETTER and '"result":"undone"' in logs, logs[-2500:])
+ok("9 the reader gets the message written after the rounds", answer == "Last message: P-2 loses 11.9 ft.", answer)
+ok("10 the script was used up and no part failed", not SCRIPT and " failed:" not in logs, (SCRIPT, logs[-2500:]))
+
+# The versions in the log can be rebuilt and graded.
+log = work / "run.log"
+log.write_text(logs)
+entry = work / "entry"
+entry.mkdir()
+(entry / "submission.yaml").write_text("name: x\n")
+sys.path.insert(0, str(ROOT / "tools"))
+import rounds as rounds_tool  # noqa: E402
+
+rows, saved = rounds_tool.read(log)
+made = rounds_tool.build(rows, saved, entry, "demo", work / "built")
+memos = [next(p.glob("artifacts/demo/files/**/memo.md")).read_text() for p in made]
+ok("11 every version can be graded: first, kept, undone", memos == [MEMO, BETTER, MEMO.replace("12.5", "3.3")]
+   and (made[0] / "artifacts/demo/final_message.md").read_text() == "First message: P-2 loses 12.5 ft.", [r["label"] for r in rows])
+os.environ.pop("PLE_KEEP_VERSIONS")
+
+# Nothing to improve: no more calls than the three questions need, and the first message stands.
+session = start(["Nothing is wrong.", "All is answered."])
+answer = asyncio.run(harness.solve(session))
+ok("12 rounds that change nothing leave the files and the message alone",
+   answer == "First message: P-2 loses 12.5 ft." and text_of_memo() == MEMO and len(SEEN) == 6, (answer, len(SEEN)))
+
+# Cut off in the middle of a round by the cost limit.
+harness.MAX_COST, harness.PRICE[:] = 7.5 * 1100 / 1e6, [1.0, 1.0, 1.0]
+os.environ["PLE_PRICE"] = "0.000001,0.000001,0.000001"  # the model itself is not told
+session = start([write("output/memo.md", "half a memo"), ("bash", {"command": "sleep 1"}), ("bash", {"command": "sleep 5"}), ("bash", {"command": "sleep 5"}), "end"])
+answer = asyncio.run(harness.solve(session))
+logs = "\n".join(session.logs)
+ok("13 a run cut off inside a round delivers the best version and its message",
+   "stopped at the cost limit" in logs and "the best version is back" in logs and text_of_memo() == MEMO
+   and answer == "First message: P-2 loses 12.5 ft.", (answer, logs[-1500:]))
 shutil.rmtree(work)
 sys.exit(1 if failed else 0)

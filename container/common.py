@@ -126,8 +126,8 @@ def unpack(path):
     return out
 
 
-def deliverables(args):
-    """The files the model made, as [(name to show, path)], zip members included.
+def deliverable_files(args):
+    """Paths of the files the model made, zips closed and copies included.
 
     They are the files that the task or the model's checklist names, everything
     new in an output folder, and, if that gives nothing, new documents anywhere
@@ -162,8 +162,14 @@ def deliverables(args):
                 elif fresh and not f.lower().endswith(SOURCE_EXT) and re.search(r"\.(docx|pdf|pptx|xlsx|md|html)$", f, re.I):
                     new.append(p)
     named += [p for p in sorted(wanted) if p not in seen and os.path.isfile(p) and 0 < os.path.getsize(p) <= MAX_FILE]
+    return named or new
+
+
+def deliverables(args):
+    """`deliverable_files` as [(name to show, path)], zip members included, each content once."""
+    workdir = args["workdir"]
     out, content = [], set()
-    for p in named or new:
+    for p in deliverable_files(args):
         rel = os.path.relpath(p, workdir) if under(p, workdir) else p
         parts = [(rel, p)]
         if p.lower().endswith(".zip"):

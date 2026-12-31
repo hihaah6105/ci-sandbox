@@ -30,7 +30,7 @@ the rest go standard, because changing tiers may lose the prompt cache. A reply 
 billed at the Flex price only if it says that Flex served it.
 
   UPSTREAM_KEY=... MODEL_PROXY_KEY=... python3 tools/gateway.py \
-      --model gemini-3.8-flash --price 0.75,0.075,3.75 --max-cost 2.5 --minutes 90
+      --model gemini-helium --price 1.50,0.075,7.50 --max-cost 4.5 --minutes 90
 """
 
 from __future__ import annotations
@@ -70,7 +70,15 @@ def server_tools(body: dict) -> list[str]:
   return found + (["web_search_options"] if body.get("web_search_options") else [])
 
 
-def with_thinking(body: dict) -> dict:
+# As in kit/model_proxy/effort_default.py: these go up to xhigh, the others to high.
+XHIGH = ("gemini-4-neon", "gemini-4-hydrogen", "gemini-helium")
+
+
+def highest(model: str) -> str:
+  return "xhigh" if model.startswith(XHIGH) else "high"
+
+
+def with_thinking(body: dict, model: str) -> dict:
   """The highest thinking level, unless the request chose a level or a budget."""
   if "generation_config" in body and "generationConfig" not in body:
     body["generationConfig"] = body.pop("generation_config")
@@ -78,7 +86,7 @@ def with_thinking(body: dict) -> dict:
   key = "thinking_config" if "thinking_config" in config else "thinkingConfig"
   thinking = config.get(key) or {}
   if not any(thinking.get(k) is not None for k in LEVELS):
-    body["generationConfig"] = {**config, key: {**thinking, "thinkingLevel": "HIGH"}}
+    body["generationConfig"] = {**config, key: {**thinking, "thinkingLevel": highest(model).upper()}}
   return body
 
 
@@ -230,12 +238,12 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
         print("PLE_GATEWAY stopped: " + why, flush=True)
         return self.refuse(429, STOP.format(why))
       if is_native:
-        data = with_thinking(data)
+        data = with_thinking(data, model)
         target = url.path + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")
         auth = {"x-goog-api-key": upstream_key}
       else:
         if not judge and not any(data.get(k) is not None for k in EFFORTS):
-          data["reasoning_effort"] = "high"
+          data["reasoning_effort"] = highest(model)
         if data.get("stream"):  # without this a streamed reply shows no bill
           data["stream_options"] = {**(data.get("stream_options") or {}), "include_usage": True}
         target, auth = "/v1beta/openai/chat/completions", {"Authorization": "Bearer " + upstream_key}

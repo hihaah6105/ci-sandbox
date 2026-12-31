@@ -28,9 +28,7 @@ export function replyCost(usage: Usage, price: number[]): number {
 }
 
 export function registerWrapUp(pi: ExtensionAPI, task: Task): void {
-	const {budget, price, minutes, wrapUp} = task.settings;
-	const started = Date.now();
-	let cost = 0;
+	const {price, wrapUp} = task.settings;
 	let replies = 0;
 	let told = false;
 	pi.on('turn_end', (event) => {
@@ -38,9 +36,9 @@ export function registerWrapUp(pi: ExtensionAPI, task: Task): void {
 		const usage = reply?.usage;
 		if (!usage) return;
 		replies += 1;
-		cost += replyCost(usage, price);
-		log('PLE_USAGE', {n: replies, in: (usage.input ?? 0) + (usage.cacheWrite ?? 0), cached: usage.cacheRead ?? 0, out: usage.output ?? 0, usd: Number(cost.toFixed(4))});
-		const used = Math.max(budget > 0 ? cost / budget : 0, minutes > 0 ? (Date.now() - started) / (minutes * 60_000) : 0);
+		task.spent.usd += replyCost(usage, price);
+		log('PLE_USAGE', {n: replies, in: (usage.input ?? 0) + (usage.cacheWrite ?? 0), cached: usage.cacheRead ?? 0, out: usage.output ?? 0, usd: Number(task.spent.usd.toFixed(4))});
+		const used = task.spent.share();
 		// A reply without a tool call means that the model is about to stop anyway.
 		const working = Array.isArray(reply?.content) && reply.content.some((block) => block.type === 'toolCall');
 		if (!wrapUp || told || !working || used < WRAP_UP_AT) return;

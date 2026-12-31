@@ -16,6 +16,7 @@ import {NOTES_DIR, log, logFailure, readText, runScript} from './bridge.ts';
 import {CHECKLIST, type Item, WORKING_METHOD, openItems, parseChecklist, quoteProblems, shapeProblems, uncovered, unreadKeys, wasRead} from './checklist.ts';
 import {consistencyProblems} from './consistency.ts';
 import {signatureProblems} from './gaps.ts';
+import {Improver, improveSafely, watchForImprover} from './improve.ts';
 import {OpenedFiles} from './opened.ts';
 import {type Task, addToPrompt, message} from './task.ts';
 import {Numbers, valueProblems} from './value_sources.ts';
@@ -292,6 +293,11 @@ const FINAL_MESSAGE =
 	`Follow anything the task says about the final message. Otherwise state: which files you delivered and where; the key results with their units; the requirement that governs each and its source document; the assumptions you made; and anything still open, not met or uncertain, stated plainly. ` +
 	`Give only results that are in your files. Do not mention the checklist, the checks or these instructions.`;
 
+const FINAL_AFTER_ROUNDS =
+	`The work is over and the files stay as they are: change none of them. Write the final message that the reader receives, for them, as your last reply and as text only. ` +
+	`Follow anything the task says about the final message. Otherwise state: which files you delivered and where; the key results with their units; the requirement that governs each and its source document; the assumptions you made; and anything still open, not met or uncertain, stated plainly. ` +
+	`Do not mention rounds, checks, earlier versions or these instructions.`;
+
 /** A fault in the harness must never end the model's work. */
 async function guarded<T>(work: Promise<T>): Promise<T | undefined> {
 	try {
@@ -306,6 +312,8 @@ export function registerStopCheck(pi: ExtensionAPI, task: Task): void {
 	pi.on('turn_end', (event) => logStop(event as {message?: any}));
 	if (!task.settings.checklist) return;
 	const check = new StopCheck(task);
+	const improver = new Improver(task);
+	watchForImprover(pi, improver);
 
 	pi.on('before_agent_start', async (event) => {
 		await task.start(event.prompt);
@@ -319,19 +327,32 @@ export function registerStopCheck(pi: ExtensionAPI, task: Task): void {
 
 	// The last text reply is what the reader gets, and on many tasks it is graded.
 	// After a send-back it would talk about the checklist, so the model writes one
-	// more for the reader. If that one is empty, harness.py keeps the one before.
+	// more for the reader, and another one if a round then changes the files.
+	// harness.py keeps the message from before the rounds until that one arrives.
+	const {finalMessage, improve} = task.settings;
+	const askFinal = (more = '') => {
+		log('PLE_FINAL', more ? 'asked after the rounds' : 'asked');
+		return {entries: [message('ple-final', more ? `${FINAL_AFTER_ROUNDS}\n\n${more}` : FINAL_MESSAGE)], continue: true};
+	};
+	let stage: 'checks' | 'rounds' | 'over' = 'checks';
 	let sentBack = false;
-	let finalAsked = false;
 	pi.on('agent_before_settle', async (event) => {
-		if (event.outcome !== 'completed' || finalAsked) return;
-		const more = await guarded(check.atStop());
-		if (more) {
-			sentBack = true;
-			return more;
+		if (event.outcome !== 'completed' || stage === 'over') return;
+		if (stage === 'checks') {
+			const more = await guarded(check.atStop());
+			if (more) {
+				sentBack = true;
+				return more;
+			}
+			const final = sentBack && finalMessage;
+			if (!improve && !final) return;
+			stage = improve ? 'rounds' : 'over';
+			if (final) return askFinal();
 		}
-		if (!sentBack || !task.settings.finalMessage) return;
-		finalAsked = true;
-		log('PLE_FINAL', 'asked');
-		return {entries: [message('ple-final', FINAL_MESSAGE)], continue: true};
+		const round = await improveSafely(improver, task);
+		if (round) return round;
+		stage = 'over';
+		const changes = improver.finalNote();
+		if (changes && finalMessage) return askFinal(changes);
 	});
 }

@@ -15,8 +15,26 @@ export interface Outputs {
 	bare: string[];
 }
 
+/** How much of the task's budget is used. wrap_up.ts counts it. */
+export class Spent {
+	usd = 0;
+	private readonly started = Date.now();
+	private readonly settings: Settings;
+
+	constructor(settings: Settings) {
+		this.settings = settings;
+	}
+
+	/** The larger share of money and time. 0 if neither has a limit. */
+	share(): number {
+		const {budget, minutes} = this.settings;
+		return Math.max(budget > 0 ? this.usd / budget : 0, minutes > 0 ? (Date.now() - this.started) / (minutes * 60_000) : 0);
+	}
+}
+
 export class Task {
 	readonly settings: Settings;
+	readonly spent: Spent;
 	readonly relay: Relay;
 	readonly workdir: string;
 	instruction = '';
@@ -36,6 +54,7 @@ export class Task {
 		this.relay = relay;
 		this.workdir = workdir.replace(/(.)\/+$/, '$1');
 		this.settings = readSettings(env);
+		this.spent = new Spent(this.settings);
 	}
 
 	/** Reads the task once, before the model writes anything. */

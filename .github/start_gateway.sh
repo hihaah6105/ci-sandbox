@@ -1,12 +1,12 @@
 # Sourced by the workflow: starts copies of tools/gateway.py.   Needs GEMINI_API_KEY.
-#   start_gateway model PRICE MAX_COST MINUTES    the kit's MODEL_PROXY_ settings
+#   start_gateway model PRICE MAX_COST MINUTES MODEL    the kit's MODEL_PROXY_ settings
 #   PLE_FLEX=on asks for the half-price Flex tier first.
 #   start_gateway judge PRICE MAX_COST JUDGE_MODEL    the JUDGE_ settings
 GATEWAY_PIDS=""
 trap 'kill $GATEWAY_PIDS 2>/dev/null' EXIT
 
 start_gateway() {
-  local kind=$1 last=$4 key port log url
+  local kind=$1 last=$4 model=${5:-} key port log url
   key=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
   echo "::add-mask::$key"
   if [ "$kind" = judge ]; then
@@ -14,7 +14,7 @@ start_gateway() {
     set -- "$2" "$3" --model "$last" --judge
   else
     port=${PLE_GATEWAY_PORT:-4000} log="$RUNNER_TEMP/gateway.log"
-    set -- "$2" "$3" --model gemini-3.8-flash --minutes "$last"
+    set -- "$2" "$3" --model "$model" --minutes "$last"
     if [ "${PLE_FLEX:-off}" = on ]; then set -- "$@" --flex; fi
   fi
   url="http://localhost:$port"

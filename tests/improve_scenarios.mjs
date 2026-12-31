@@ -1,0 +1,148 @@
+// The improvement rounds: what is kept, what is undone, and when they end.
+// Run from the repo root:  node --experimental-strip-types tests/improve_scenarios.mjs
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
+import {runScript} from '../extension/bridge.ts';
+import {Improver, hasGoal, improveSafely, roundFaults} from '../extension/improve.ts';
+import {NOTES, cleanContainer, finish, makeTask, ok, python, relay, shell} from './support.mjs';
+
+const RULE = 'The head loss of a pump line shall not exceed 15 ft at the design flow.';
+const HEAD = 'line,size_in,head_ft\n';
+let work;
+
+/** A finished task with two deliverables, one input file and the usual notes. */
+async function finished(env = {}, instruction = 'Write output/lines.csv and output/memo.md with the head loss of each line.') {
+  await cleanContainer();
+  if (work) rmSync(work, {recursive: true, force: true});
+  work = mkdtempSync('/tmp/ple-improve-');
+  mkdirSync(`${work}/output`);
+  writeFileSync(`${work}/spec.txt`, RULE);
+  writeFileSync(`${work}/report.docx`, 'an input');
+  for (const f of ['spec.txt', 'report.docx']) utimesSync(`${work}/${f}`, 1e9, 1e9);
+  writeFileSync(`${NOTES}/text/spec.txt.txt`, RULE);
+  writeFileSync(`${NOTES}/inventory.json`, JSON.stringify([{path: 'spec.txt'}, {path: 'report.docx'}]));
+  writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,6,18.2\nP-2,6,12.5\n`);
+  writeFileSync(`${work}/output/memo.md`, 'P-1 loses 18.2 ft and P-2 loses 12.5 ft. '.repeat(9));
+  const task = makeTask(work, env);
+  await task.start(instruction);
+  task.since = 1.5e9;
+  const improver = new Improver(task);
+  improver.sawReply('Final message one.', false);
+  return {task, improver, next: () => improveSafely(improver, task)};
+}
+const text = (r) => r?.entries?.at(-1)?.content ?? '';
+const csv = () => readFileSync(`${work}/output/lines.csv`, 'utf8');
+const record = (changes) => writeFileSync(`${NOTES}/improvements.json`, JSON.stringify({changes}));
+const GOOD = {file: 'output/lines.csv, output/memo.md', was: '18.2', now: '9.1', source: 'spec.txt', quote: 'head loss of a pump line shall not exceed 15 ft'};
+const mend = () => {
+  writeFileSync(`${work}/output/lines.csv`, `${HEAD}P-1,8,9.1\nP-2,6,12.5\n`);
+  writeFileSync(`${work}/output/memo.md`, 'P-1 loses 9.1 ft and P-2 loses 12.5 ft. '.repeat(9));
+};
+
+// 1. A supported change is kept, the sources are checked again, and then it ends.
+let t = await finished();
+let r = await t.next();
+ok('1 the first round asks about the sources, from a clean page', /Improvement round 1/.test(text(r)) && r.entries[0].type === 'compaction' && r.entries[0].firstKeptEntryId === null && r.continue, r);
+ok('2 the clean page holds the whole task and the files', r.entries[0].summary.includes('Write output/lines.csv and output/memo.md') && r.entries[0].summary.includes('- output/lines.csv'), r.entries[0].summary);
+mend(); record([GOOD]);
+r = await t.next();
+ok('3 a supported change is kept and the next question asked', /round 2.*[\s\S]*does the reader get/.test(text(r)) && csv().includes('9.1'), text(r));
+r = await t.next();
+ok('4 after a change the files are checked by the sources again', /round 3[\s\S]*right by the project/.test(text(r)), text(r));
+r = await t.next();
+ok('5 it ends when that check changes nothing', r === undefined && csv().includes('9.1'), text(r));
+ok('6 the last message gets the changes and the earlier message', /18.2 -> 9.1/.test(t.improver.finalNote()) && t.improver.finalNote().includes('Final message one.'), t.improver.finalNote());
+
+// 2. A change without a source is undone after one chance to mend it.
+t = await finished();
+await t.next();
+mend(); writeFileSync(`${work}/output/extra.md`, 'more');
+r = await t.next();
+ok('7 no record: one chance to mend', /not accepted yet[\s\S]*does not say what you changed/.test(text(r)) && r.entries.length === 1, text(r));
+record([{...GOOD, quote: 'every pump line must be painted blue on both ends'}]);
+r = await t.next();
+ok('8 an invented quote: the round is undone, new files go too', csv().includes('18.2') && !existsSync(`${work}/output/extra.md`), csv());
+ok('9 a file from before the run is never moved', readFileSync(`${work}/report.docx`, 'utf8') === 'an input');
+await t.next();
+ok('10 nothing was kept, so the first message stands', t.improver.finalNote() === undefined);
+
+// 3. Lost, broken and shrunken files.
+for (const [name, spoil, sign] of [
+  ['a deleted file', () => rmSync(`${work}/output/memo.md`), /memo\.md is gone/],
+  ['a table without rows', () => writeFileSync(`${work}/output/lines.csv`, HEAD), /no data rows|lost more than half/],
+  ['a gutted memo', () => writeFileSync(`${work}/output/memo.md`, 'P-1 loses 9.1 ft.'), /lost more than half/],
+]) {
+  t = await finished();
+  await t.next();
+  spoil(); record([GOOD]);
+  r = await t.next();
+  const said = text(r);
+  await t.next();
+  ok(`11 ${name} is reported, then undone`, sign.test(said) && csv().includes('18.2') && readFileSync(`${work}/output/memo.md`, 'utf8').includes('18.2'), said);
+}
+
+// 4. A design goal: the gain must be in the files and go the right way.
+ok('12 goals are recognised', hasGoal('Minimise installed cost') && hasGoal('the lowest total weight') && !hasGoal('Write a memo on the minimum cover'));
+const compare = async (entry) => {
+  const x = await finished();
+  await x.next();
+  mend(); record([entry]);
+  return runScript(relay, 'versions', {...x.task.outputArguments(), action: 'compare', instruction: ''});
+};
+const goal = {file: 'lines.csv memo.md', was: '18.2', now: '9.1', better: 'lower', source: 'task'};
+ok('13 a real gain counts', (await compare(goal)).verified === 1);
+ok('14 a gain in the wrong direction does not', (await compare({...goal, better: 'higher'})).verified === 0);
+ok('15 a gain that no file shows does not', (await compare({...goal, now: '7.7'})).verified === 0);
+ok('16 a new value that is not in the file does not', (await compare({...GOOD, now: '3.3'})).verified === 0);
+const loose = await compare({...GOOD, file: 'output/lines.csv'});
+ok('17 a changed file that no entry names is pointed out, not undone', loose.unexplained[0] === 'output/memo.md' && roundFaults(loose, [], 0).serious.length === 0, loose);
+
+// 5. The same words written again are no change: Office files differ in their bytes.
+t = await finished({}, 'Write output/book.xlsx and output/pack.zip.');
+const book = (v) => python("import openpyxl,sys\nw=openpyxl.Workbook();s=w.active\nfor r in (['line','ft'],['P-1',float(sys.argv[2])],['P-2',3]): s.append(r)\nw.save(sys.argv[1])", `${work}/output/book.xlsx`, v);
+const zip = () => shell(`cd ${work}/output && rm -f pack.zip && zip -q pack.zip book.xlsx`);
+book('5'); zip();
+await t.next();
+shell('sleep 1.1'); book('5'); zip();
+let c = await runScript(relay, 'versions', {...t.task.outputArguments(), action: 'compare'});
+ok('18 a workbook and a zip saved again are unchanged', c.changed.length === 0, c);
+book('6'); zip();
+c = await runScript(relay, 'versions', {...t.task.outputArguments(), action: 'compare'});
+ok('19 a changed cell is seen in both', c.changed.length === 2, c);
+
+// 6. Limits.
+t = await finished({PLE_BUDGET_USD: '4', PLE_PRICE: '1,1,1'});
+t.task.spent.usd = 2.7;
+ok('20 no round without room in the budget', (await t.next()) === undefined);
+t = await finished({PLE_IMPROVE_ROUNDS: '1'});
+await t.next(); mend(); record([GOOD]);
+ok('21 no more rounds than allowed', (await t.next()) === undefined && csv().includes('9.1'));
+t = await finished({PLE_BUDGET_USD: '4', PLE_PRICE: '1,1,1'});
+await t.next(); mend(); t.task.spent.usd = 3.9;
+ok('22 an unproven round near the end is undone at once', (await t.next()) === undefined && csv().includes('18.2'));
+
+// 7. Faults of the harness and a run that is cut off.
+t = await finished();
+await t.next(); mend();
+writeFileSync(`${NOTES}/improvements.json`, '{"changes": "x", ');
+await t.next();
+ok('23 a broken record counts as none', (await t.next()) !== null && csv().includes('18.2'));
+t = await finished();
+await t.next(); mend();
+c = await runScript(relay, 'versions', {action: 'settle'});
+ok('24 a run cut off inside a round gets the best files back', c.restored && csv().includes('18.2') && readFileSync(`${work}/report.docx`, 'utf8') === 'an input', c);
+c = await runScript(relay, 'versions', {action: 'settle'});
+ok('25 settling twice does nothing', c.restored === false);
+t = await finished();
+t.task.relay = undefined;
+ok('26 a lost connection ends the rounds, not the run', (await improveSafely(new Improver(Object.assign(Object.create(t.task), {relay: async () => { throw new Error('gone'); }})), Object.assign(Object.create(t.task), {relay: async () => { throw new Error('gone'); }}))) === undefined);
+t = await finished();
+rmSync(`${work}/output`, {recursive: true});
+ok('27 nothing delivered: no rounds', (await t.next()) === undefined);
+
+// 8. Development: every version is kept with its message.
+t = await finished({PLE_KEEP_VERSIONS: 'on'});
+await t.next(); mend(); record([GOOD]); await t.next();
+const history = readFileSync('/tmp/ple_harness/versions/history/index.jsonl', 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+ok('28 both versions are kept for grading', history.length === 2 && history[0].message === 'Final message one.' && /round 1, sources, kept/.test(history[1].label), history);
+rmSync(work, {recursive: true, force: true});
+finish();

@@ -46,14 +46,16 @@ on:
           NIM_API_KEY secret). submission.modal-gemma.yaml (Gemma 4 26B, an allowed
           model) runs on your own server: Lightning (lightning_gemma/start.sh) or Modal
           (needs MODAL_GEMMA_URL and MODAL_GEMMA_KEY). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
-          submission.stage2.yaml is the entry exactly as we would submit it (PAID, Gemini 3.8 Flash): its
-          artifacts can be submitted, and only max_cost and agent_minutes can be changed.
+          submission.helium.yaml (PAID, Gemini Helium, for tests and dev artifacts) and
+          submission.stage2.yaml (PAID, Gemini 4 Neon, the Stage 2 entry) run the entry as committed, so
+          their artifacts can be submitted, unless parts_off or grade_rounds changes the entry.
         required: true
         default: submission.yaml
         type: choice
         options:
           - submission.yaml
           - submission.flash38.yaml
+          - submission.helium.yaml
           - submission.stage2.yaml
           - submission.gemini31lite.yaml
           - submission.gemma4-aistudio.yaml
@@ -83,16 +85,16 @@ on:
         description: >-
           Parts of our harness to switch off for a comparison, with commas:
           inventory, documents, rules, gaps, cases, checklist, opened, handover,
-          values, consistency, final, write_check, draft, apps, resume, wrap_up.
+          values, consistency, final, improve, write_check, draft, apps, resume, wrap_up.
           "all" = the official starter without our additions. Empty = everything on.
         required: false
         default: ''
       max_cost:
-        description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and submission.flash38.yaml). The judge is extra. 0 = no limit.'
+        description: 'Stop the agent when its own calls reach this many US dollars (works for submission.yaml and the paid Gemini configs). For helium use 4.50 or more: the harness plans with 4.00. The judge is extra. 0 = no limit.'
         required: true
         default: '1.00'
       flex:
-        description: 'submission.stage2.yaml only. on = ask for the half-price Flex tier first; a refused or slow call is sent again at the normal price.'
+        description: 'submission.helium.yaml and submission.stage2.yaml only. on = ask for the half-price Flex tier first; a refused or slow call is sent again at the normal price.'
         required: false
         default: 'off'
         type: choice
@@ -109,6 +111,14 @@ on:
           - '2'
           - '3'
           - '4'
+      grade_rounds:
+        description: 'Also grade the files as they were before each improvement round, to see what every round did to the score. The agent does not run again; the judge is called for each version. The artifacts of such a run cannot be submitted.'
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'on'
       regrade_run:
         description: 'Grade the saved files of an earlier run again, without running the agent: the number after /actions/runs/ in its address. Use the same task and config. Empty = a normal run.'
         required: false
@@ -185,7 +195,7 @@ jobs:
           if [ -z "$SRC" ]; then
             echo "::error::taskbridge.py not found in the kit checkout"; exit 1
           fi
-          if [ "${{ inputs.config }}" = "submission.stage2.yaml" ] && ! cmp -s "$SRC" entry/taskbridge.py; then
+          if grep -q "^model_api: google-cloud/" "entry/${{ inputs.config }}" && ! cmp -s "$SRC" entry/taskbridge.py; then
             echo "::error::the kit's taskbridge.py is newer than ours; commit it first, or the artifacts will not match the entry"; exit 1
           fi
           cp "$SRC" entry/taskbridge.py
@@ -232,18 +242,18 @@ jobs:
           # The harness runs in a container that only receives what the kit puts
           # there, so settings exported on the runner do not reach it. They travel
           # in the serve command itself.
-          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.rate_rpm }}" "${{ inputs.config }}" "${{ inputs.max_cost }}" "$PARTS_OFF" <<'PY'
+          python3 - "${{ inputs.max_steps }}" "${{ inputs.agent_minutes }}" "${{ inputs.rate_rpm }}" "${{ inputs.config }}" "${{ inputs.max_cost }}" "$PARTS_OFF" "${{ inputs.grade_rounds }}" <<'PY'
           import datetime, io, re, sys
-          steps, minutes, rpm, config, cost, off = sys.argv[1:7]
+          steps, minutes, rpm, config, cost, off, rounds = sys.argv[1:8]
           cost = float(cost)
-          if not 0 <= cost <= 5:
-            sys.exit("::error::max_cost must be 0 to 5")
+          if not 0 <= cost <= 20:
+            sys.exit("::error::max_cost must be 0 to 20")
           # The switches of extension/settings.ts and harness.py.
           SWITCHES = {
               "inventory": "PLE_INVENTORY", "documents": "PLE_SHOW", "rules": "PLE_SHOW_RULES", "gaps": "PLE_GAPS",
               "cases": "PLE_CASES", "checklist": "PLE_CHECKLIST", "opened": "PLE_OPENED", "handover": "PLE_HAND",
               "values": "PLE_TRACE", "consistency": "PLE_CONSIST", "final": "PLE_FINAL", "write_check": "PLE_WRITECHECK",
-              "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME",
+              "draft": "PLE_DRAFT", "apps": "PLE_APPS", "resume": "PLE_RESUME", "improve": "PLE_IMPROVE",
               "wrap_up": "PLE_WRAPUP"}
           off = [p for p in re.split(r"[,\s]+", off.strip()) if p]
           if off == ["all"]:
@@ -253,22 +263,35 @@ jobs:
           # Standard price per million tokens: fresh input, cached input, output
           # (aistudio.google.com/docs/pricing, read 25 Dec 2026).
           price = "0.30,0.03,2.50" if config == "submission.yaml" else ""
-          if config in ("submission.flash38.yaml", "submission.stage2.yaml"):  # doubles on 1 Jan 2027
+          if config == "submission.flash38.yaml":  # doubles on 1 Jan 2027
             late = datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 31, 20, tzinfo=datetime.timezone.utc)
             price = "1.50,0.15,7.50" if late else "0.75,0.075,3.75"  # four hours early: a run can last past midnight
             if cost == 0:
               sys.exit("::error::Gemini 3.8 Flash needs a max_cost above 0")
+          model = re.search(r"^model_api:\s*google-cloud/(\S+)", io.open("submission.yaml", encoding="utf8").read(), re.M)
+          if model:
+            # tools/gateway.py keeps the cost and time limits outside the entry, so
+            # that it runs as submitted. Prices: harness.py has the same table.
+            prices = dict(re.findall(r'"(gemini-[\w.-]+)": \([\d.]+, "([\d.,]+)"\)', io.open("harness.py", encoding="utf8").read()))
+            if model[1] not in prices:
+              sys.exit(f"::error::no price for {model[1]} in harness.py")
+            if cost == 0:
+              sys.exit("::error::this model is paid and needs a max_cost above 0")
+            if float(rpm or 0):
+              sys.exit("::error::rate_rpm must be 0 with this config")
+            if not 1 <= float(minutes) <= 170:
+              sys.exit("::error::agent_minutes must be 1 to 170 with this config")
+            io.open("../gateway.price", "w").write(prices[model[1]])
+            io.open("../gateway.model", "w").write(model[1])
+            changes = [f"{SWITCHES[p]}=off" for p in off] + ["PLE_KEEP_VERSIONS=on"] * (rounds == "on")
+            if changes:
+              print("::notice::the entry is changed for this test, so its artifacts cannot be submitted")
+              s = io.open("submission.yaml", encoding="utf8").read()
+              s = s.replace("serve: ", "serve: env " + " ".join(changes) + " ", 1)
+              io.open("submission.yaml", "w", encoding="utf8", newline="\n").write(s)
+            sys.exit(0)
           if not price:
             cost = 0
-          if config == "submission.stage2.yaml":
-            # The entry runs as submitted, so nothing may be written into it.
-            # tools/gateway.py keeps the cost and time limits instead.
-            if off or float(rpm or 0):
-              sys.exit("::error::submission.stage2.yaml runs with its own defaults; leave parts_off empty and rate_rpm 0")
-            if not 1 <= float(minutes) <= 170:
-              sys.exit("::error::agent_minutes must be 1 to 170 with submission.stage2.yaml")
-            io.open("../gateway.price", "w").write(price)
-            sys.exit(0)
           # NVIDIA NIM rejects an output limit above about 8K tokens.
           # GLM-5.3 Flash spent all 8192 output tokens on thinking;
           # it gets the 16384 default. Other NIM models keep the 8K cap.
@@ -421,10 +444,10 @@ jobs:
           # address lookup. Price: gemini-3.5-flash-lite (see above). Grading one
           # run costs well under $0.50.
           if [ "${{ inputs.judge }}" != "self-hosted-gemma" ]; then
-            start_gateway judge 0.30,0.03,2.50 "0.50" "$JUDGE_MODEL"
+            start_gateway judge 0.30,0.03,2.50 "${{ inputs.grade_rounds == 'on' && '2.00' || '0.50' }}" "$JUDGE_MODEL"
           fi
-          if [ "${{ inputs.config }}" = "submission.stage2.yaml" ]; then
-            PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}"
+          if [ -f "$GITHUB_WORKSPACE/gateway.model" ]; then
+            PLE_FLEX="${{ inputs.flex || 'off' }}" start_gateway model "$(cat "$GITHUB_WORKSPACE/gateway.price")" "${{ inputs.max_cost }}" "${{ inputs.agent_minutes }}" "$(cat "$GITHUB_WORKSPACE/gateway.model")"
           fi
           bash "$GITHUB_WORKSPACE/entry/.github/run_task.sh" "${{ matrix.task }}" "${{ inputs.agent_minutes }}" "${{ inputs.max_cost }}"
           # The kit ends with a commit-readiness check that fails here because
@@ -434,6 +457,11 @@ jobs:
           if ! ls runs/*/results.json >/dev/null 2>&1; then
             echo "::error::no results.json - the task did not run"
             exit 1
+          fi
+          if [ "${{ inputs.grade_rounds }}" = "on" ]; then
+            # Keeps the score of the run itself apart from the grades of its rounds.
+            ls -d runs/*/ > "$RUNNER_TEMP/main_runs.txt"
+            bash "$GITHUB_WORKSPACE/entry/.github/grade_rounds.sh" "${{ matrix.task }}"
           fi
 
       # Numbers only. Task text, agent output and grader output stay out of the log.
@@ -453,6 +481,10 @@ jobs:
           task = os.environ["TASK"]
           out = {"task": task, "score": None, "kind": "no result"}
           paths = sorted(glob.glob("kit/runs/*/results.json"))
+          first = os.path.join(os.environ["RUNNER_TEMP"], "main_runs.txt")
+          if os.path.exists(first):
+              keep = {line.strip().rstrip("/") for line in open(first)}
+              paths = [p for p in paths if os.path.dirname(p)[len("kit/"):] in keep]
           for path in paths:
               try:
                   rows = json.load(open(path)).get("tasks") or []

@@ -1,20 +1,16 @@
-# Stage 2 entry: the Pi starter plus our additions (README.md). Copy it over
-# submission.yaml in the submitted commit. The evaluator sets no PLE_ variable, so
-# every part of extension/settings.ts is on, and the development limits of
-# harness.py (cost, time, pacing) are off. The two variables below are part of the
-# entry: past three quarters of $2.50 a task, counted at the prices of December
-# 2026, the model is told to finish. Nothing is cut off.
-# Official limits (kit/README.md, docs/protocol.md, 26 Dec 2026): about 6 hours a
+# The entry for Stage 2: the Pi starter plus our additions (README.md). Copy it over
+# submission.yaml in the submitted commit. It differs from submission.helium.yaml,
+# which makes the dev artifacts, in the model only: the budget of each model is in
+# harness.py, so that no other file changes with the model.
+# The evaluator sets no PLE_ variable: every part of extension/settings.ts is on,
+# and the development limits of harness.py (cost, time, pacing) are off.
+# Official limits (kit/README.md, docs/protocol.md, 31 Dec 2026): about 6 hours a
 # task, 600 s a command, 2 CPUs, 4 GB memory, 1 GB each of /tmp and $HOME, no
-# network but the model. There is no dollar limit, and cost counts in the ranking.
-# model_api must be one of the twelve google-cloud models in docs/models.md, and
-# artifacts/ must come from the same model.
+# network but the model. model_api must be one of docs/models.md.
 name: pi-evidence-harness
-model_api: google-cloud/gemini-3.8-flash
+model_api: google-cloud/gemini-4-neon
 install: >-
   npm ci --prefix {src} --no-fund --no-audit
   && uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
-serve: >-
-  env PLE_BUDGET_USD=2.50 PLE_PRICE=0.75,0.075,3.75
-  /opt/harness/venv/bin/python {src}/serve.py
+serve: /opt/harness/venv/bin/python {src}/serve.py

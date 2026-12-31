@@ -38,6 +38,11 @@ export interface Settings {
 	writeCheck: boolean;
 	/** One reminder to write a first draft early. */
 	draftReminder: boolean;
+	/** Rounds that improve the finished files, kept only if they hold up. */
+	improve: boolean;
+	maxRounds: number;
+	/** Development: every version is kept, so that each round can be graded. */
+	keepVersions: boolean;
 	/** One notice when most of the time or money is used. */
 	wrapUp: boolean;
 	/** Carry on after a lost reply or a rate limit. */
@@ -80,6 +85,9 @@ export function readSettings(env: Env = process.env): Settings {
 		finalMessage: on('PLE_FINAL'),
 		writeCheck: on('PLE_WRITECHECK'),
 		draftReminder: on('PLE_DRAFT'),
+		improve: on('PLE_IMPROVE'),
+		maxRounds: count(env.PLE_IMPROVE_ROUNDS, 6),
+		keepVersions: env.PLE_KEEP_VERSIONS === 'on',
 		wrapUp: on('PLE_WRAPUP'),
 		resume: on('PLE_RESUME'),
 		maxResumes: count(env.PLE_RESUME_MAX, 10),

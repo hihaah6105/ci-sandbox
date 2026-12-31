@@ -1,0 +1,9 @@
+# Tests and dev artifacts: the same entry as submission.stage2.yaml on the cheaper
+# Gemini Helium, by its official name, through tools/gateway.py and our own key. PAID.
+name: pi-evidence-harness
+model_api: google-cloud/gemini-helium
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py

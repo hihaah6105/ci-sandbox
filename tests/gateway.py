@@ -82,6 +82,8 @@ check("the highest thinking level is asked for when none is set", body["generati
 check("the bill uses the last totals, with thinking as output", abs(meter.cost - COST) < 1e-9, meter.cost)
 post(url + PATH, {**ASK, "generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}}})
 check("a level the harness sets is kept", SEEN[-1][2]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW")
+levels = {m: gateway.with_thinking({}, m)["generationConfig"]["thinkingConfig"]["thinkingLevel"] for m in ("gemini-helium", "gemini-4-neon", "gemini-4-argon")}
+check("Helium and Neon get their own highest level, as on the official gateway", levels == {"gemini-helium": "XHIGH", "gemini-4-neon": "XHIGH", "gemini-4-argon": "HIGH"}, levels)
 n = len(SEEN)
 codes = [post(url + PATH, ASK, key="wrong")[0], post(url + PATH.replace(M, "gemini-3.1-pro-preview"), ASK)[0],
          post(url + PATH, {**ASK, "tools": [{"googleSearch": {}}]})[0], post(url + "/v1beta/files", ASK)[0]]
