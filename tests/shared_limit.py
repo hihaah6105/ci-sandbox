@@ -65,7 +65,7 @@ check("a task does not start with too little left", run([(6, .5), (2, .1), (1, .
 check("nor after a task that did not say what it cost", run([(1, .1), (1, .1), (1, .1)], lose=1) == [9.0, 7.9, None])
 temp = pathlib.Path(tempfile.mkdtemp(dir=top))
 r, env = step("Work out what this task may cost", temp, {"BEFORE": "0"})
-check("the judge has its own limit and the agent's is strict", env.get("JUDGE_LIMIT") == "0.90" and env.get("PLE_STRICT") == "on", env)
+check("the judge has its own limit and the agent's is strict", env.get("JUDGE_LIMIT") == "0.40" and env.get("PLE_STRICT") == "on", env)
 r, env = step("Work out what this task may cost", temp, {"BEFORE": "2"}, shared_cost="0")
 check("without a shared limit the limit for each task holds", env == {"AGENT_LIMIT": "1.00", "JUDGE_LIMIT": "0.50"}, env)
 for name, more, given in (("a repeated job", {"ATTEMPT": "2"}, {}), ("another model", {}, {"config": "submission.yaml"}), ("more than 20", {}, {"shared_cost": "25"})):

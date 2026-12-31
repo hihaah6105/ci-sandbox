@@ -21,8 +21,10 @@ It also stops the spending. The entry must run exactly as submitted, so our cost
 and time limits cannot be written into it; they are kept here instead. Past
 either limit every call gets a "per day limit" error, which our harness already
 treats as final. The call that crosses the limit is finished, so the bill can end
-a little above it. With --strict it cannot: a call that could cross the limit, with
-the longest reply it allows, is refused before it is sent.
+a little above it. With --strict a call that could cross the limit with the longest
+reply it allows is refused before it is sent. That counts what the last call already
+sent as cached, so one lost cache can still cross the limit, by about
+0.45 dollars at 300,000 tokens on Helium; tools/shared_limit.py keeps that back.
 
 With --flex each agent call first asks for Google's Flex tier, which costs half and
 may wait minutes in a queue. A call that is refused, or has not started to answer in
@@ -136,8 +138,13 @@ def usage_of(raw: bytes) -> tuple[int, int, int] | None:
   return best
 
 
-def worst_cost(body: dict, price) -> float:
-  """The most that a call can cost: nothing cached, and the longest reply allowed."""
+def worst_cost(body: dict, price, last=(0, 0)) -> tuple[float, int]:
+  """What a call costs with the longest reply it allows, and the size of its text.
+
+  `last` is the text size and the input tokens of the call before. A longer request
+  continues that one, whose part is cached. A shorter one is a new start. Counting
+  everything as fresh once stopped a run at 2.50 of 3.63 dollars.
+  """
   pictures = 0
 
   def no_picture(value):
@@ -152,14 +159,18 @@ def worst_cost(body: dict, price) -> float:
   config = body.get("generationConfig") or {}
   longest = config.get("maxOutputTokens") or body.get("max_completion_tokens") or body.get("max_tokens") or MAX_REPLY
   text = len(json.dumps(no_picture(body), ensure_ascii=False).encode())
-  return ((text / 3 + pictures * PICTURE_TOKENS) * price[0] + longest * price[2]) / 1e6
+  if last[1] and text >= last[0]:
+    sent = last[1] * price[1] + ((text - last[0]) / 3 + pictures * PICTURE_TOKENS) * price[0]
+  else:
+    sent = (text / 3 + pictures * PICTURE_TOKENS) * price[0]
+  return (sent + longest * price[2]) / 1e6, text
 
 
 class Meter:
   """Adds up the bill and says when to stop."""
 
   def __init__(self, price, max_cost: float, minutes: float, flex: bool = False, strict: bool = False):
-    self.strict, self.held = strict, 0.0
+    self.strict, self.held, self.last = strict, 0.0, (0, 0)
     self.price, self.max_cost, self.seconds = price, max_cost, minutes * 60
     self.cost = 0.0
     self.calls = self.unknown = 0
@@ -266,7 +277,7 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       found = server_tools(data)
       if found:
         return self.refuse(400, f"no web access through the model: remove {', '.join(found)}")
-      worst = worst_cost(data, meter.price) if meter.strict else 0.0
+      worst, size = worst_cost(data, meter.price, meter.last) if meter.strict else (0.0, 0)
       why = meter.stop(bool(is_native), worst)
       if why:
         print("PLE_GATEWAY stopped: " + why, flush=True)
@@ -285,7 +296,9 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       if is_native and meter.flex:
         flex = json.dumps({**data, "service_tier": "flex"}).encode()
       try:
-        self.forward(upstream + target, json.dumps(data).encode(), auth, flex)
+        used = self.forward(upstream + target, json.dumps(data).encode(), auth, flex)
+        if is_native and used:
+          meter.last = (size, used[0] + used[1])
       finally:
         meter.release(worst)
 
@@ -342,9 +355,11 @@ def handler(model: str, meter: Meter, key: str, upstream_key: str, upstream: str
       except Exception as e:  # noqa: BLE001  either side hung up; the bill still counts
         print(f"PLE_GATEWAY reply cut: {type(e).__name__}", flush=True)
       finally:
-        meter.add(usage_of(got), len(body), len(got), served_flex(r.headers, got))
+        used = usage_of(got)
+        meter.add(used, len(body), len(got), served_flex(r.headers, got))
       if whole:  # no end mark after a cut, so the reader can tell
         self.wfile.write(b"0\r\n\r\n")
+      return used
 
   return Gateway
 

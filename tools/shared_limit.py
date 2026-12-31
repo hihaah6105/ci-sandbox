@@ -15,9 +15,10 @@ import pathlib
 import re
 import sys
 
-# Kept back for grading this task: the run itself and each improvement round. The
-# judge's own limit is 0.10 lower, because its last calls can cross that limit.
-JUDGE = 1.00
+# Kept back from the agent: 0.50 to grade the run and each round (the judge's own limit
+# is 0.40, because its last calls can cross it; one grading has cost under 0.01), and
+# 0.50 for one call whose cache was lost (see tools/gateway.py).
+KEPT_BACK = 1.00
 # The official Pi starter spent about 2.30 a task on Gemini Helium.
 WORTH_A_START = 1.50
 BILL = re.compile(r'^PLE_GATEWAY (\{.*"cost".*\})', re.M)
@@ -33,7 +34,7 @@ def left(limit, before, folder):
   saved = [json.loads(p.read_text()) for p in sorted(folder.glob("**/spent.json"))]
   if len(saved) != before:
     raise ValueError(f"{before} tasks ran before this one, but {len(saved)} said what they cost")
-  usable = limit - sum(s["agent"] + s["judge"] for s in saved) - JUDGE
+  usable = limit - sum(s["agent"] + s["judge"] for s in saved) - KEPT_BACK
   if usable < WORTH_A_START:
     raise ValueError(f"only ${max(usable, 0):.2f} of the shared ${limit:g} is left for the agent")
   return usable

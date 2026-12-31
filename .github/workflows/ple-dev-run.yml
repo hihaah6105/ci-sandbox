@@ -216,8 +216,8 @@ jobs:
           else
             mkdir -p "$RUNNER_TEMP/spent-before"
             LEFT=$(python3 entry/tools/shared_limit.py left "${{ inputs.shared_cost }}" "$BEFORE" "$RUNNER_TEMP/spent-before") || exit 1
-            echo "this task may use \$$LEFT for the agent, and up to \$0.90 for grading"
-            { echo "AGENT_LIMIT=$LEFT"; echo "JUDGE_LIMIT=0.90"; echo "PLE_STRICT=on"; } >> "$GITHUB_ENV"
+            echo "this task may use \$$LEFT for the agent, and up to \$0.40 for grading"
+            { echo "AGENT_LIMIT=$LEFT"; echo "JUDGE_LIMIT=0.40"; echo "PLE_STRICT=on"; } >> "$GITHUB_ENV"
           fi
 
       - name: Check out the PLE competition kit

@@ -97,8 +97,15 @@ check("past the cost limit nothing more is sent", codes == [200, 200, 429, 429] 
 meter, url = start(max_cost=COST * 1.2, strict=True)
 codes = [post(url + PATH, ASK)[0] for _ in range(2)]
 check("strict: a call that could cross the limit is not sent", codes == [200, 429] and len(SEEN) == 1 and meter.cost < meter.max_cost and abs(meter.held) < 1e-9, (codes, meter.held))
+long = {"contents": [{"parts": [{"text": "x" * 1_200_000}]}], "generationConfig": {"maxOutputTokens": 65536}}
+price = [1.5, .075, 7.5]
+fresh, size = gateway.worst_cost(long, price)
+again = gateway.worst_cost(long, price, (size - 3000, 330_000))[0]
+new = gateway.worst_cost(ASK, price, (size, 330_000))[0]
+check("strict: what the last call sent counts as cached, a new start as fresh", fresh > 1.09 and .5 < again < .53 and .49 < new < .5, (fresh, again, new))
+check("strict: a call remembers its real input", meter.last[1] == 1_000_000, meter.last)
 picture = {"contents": [{"parts": [{"inlineData": {"mimeType": "image/png", "data": "A" * 3_000_000}}]}], "generationConfig": {"maxOutputTokens": 1000}}
-check("strict: a picture counts as a picture, not as text", gateway.worst_cost(picture, [1, 1, 1]) < .007, gateway.worst_cost(picture, [1, 1, 1]))
+check("strict: a picture counts as a picture, not as text", gateway.worst_cost(picture, [1, 1, 1])[0] < .007, gateway.worst_cost(picture, [1, 1, 1]))
 meter, url = start(minutes=1)
 post(url + PATH, ASK); meter.first -= 61
 check("past the time limit nothing more is sent", post(url + PATH, ASK)[0] == 429 and len(SEEN) == 1)
