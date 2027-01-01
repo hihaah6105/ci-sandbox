@@ -60,11 +60,11 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `inventory` | `PLE_INVENTORY` | `inventory.ts`, `convert.py` | Text copies, page pictures and a list of all project files, with scans, revisions and superseded files marked. The next four need it. |
 | `documents` | `PLE_SHOW` | `opened.ts` | Short documents in the prompt, 80,000 characters at most. |
 | `rules` | `PLE_SHOW_RULES` | `rules.ts`, `rule_sentences.py` | Binding sentences in the prompt, 40,000 characters at most. |
-| `gaps` | `PLE_GAPS` | `gaps.ts`, `absent_files.py`, `check_signatures.py` | Absent files; advice on missing records, comparisons and findings; a check that the model signs for nobody. |
+| `gaps` | `PLE_GAPS` | `gaps.ts`, `absent_files.py`, `check_signatures.py` | Absent files; advice on decisions, missing records, comparisons and findings; a check that the model signs for nobody. |
 | `cases` | `PLE_CASES` | `gaps.ts` | Advice on the least favourable case of a design. |
 | `checklist` | `PLE_CHECKLIST` | `checklist.ts`, `stop_check.ts`, `check_items.py`, `register_cover.py`, `missing_outputs.py` | The model's checklist and all checks at the stop. The next six need it. |
-| `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks for project files whose text the model was never shown. |
-| `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
+| `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks once for project documents whose text the model was never shown. |
+| `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those documents in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
 | `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. Off unless `PLE_IMPROVE=on`. |
@@ -90,6 +90,11 @@ An inspection with a script found 11 and 12 of 15 broken rules on one saved desi
 about $1 each; whether the solver then repairs them is not shown. On roof-deck-design the
 work before any round used up the $4 limit. A round costs a third to a half of a further task,
 and no gain was seen, so the rounds are off by default.
+
+In six strictly read memos, asking for unopened files took about 16 percent of the agent's money and
+no graded item was found that it helped, so it now asks once and for documents only. Most lost
+points were decisions that were hedged or known facts that were not stated. The advice on decisions
+and the check that an answer's sentence is in the document address this; their effect is not measured yet.
 
 What is spent on the rounds is held down where no gain was seen: no work on the goal while
 the round's own check still fails, and no second inspection when the frozen checks pass.

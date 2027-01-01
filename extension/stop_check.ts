@@ -129,10 +129,10 @@ class StopCheck {
 		}
 	}
 
-	/** Messages while the model works: unseen files at the first draft, one reminder of the checklist. */
+	/** Messages while the model works: unseen documents at the first draft, one reminder of the checklist. */
 	async afterReply() {
 		this.replies += 1;
-		if (this.drafted && this.opened.asked === 0) {
+		if (this.drafted && !this.opened.asked) {
 			const {texts, list} = await this.opened.unseen();
 			const content = [list && `You have started a deliverable, but ${list}`, texts && `You have started a deliverable. ${texts}`].filter(Boolean).join('\n\n');
 			if (content) return {entries: [message('ple-opened', content)]};
@@ -274,7 +274,8 @@ class StopCheck {
 		return out;
 	}
 
-	/** What the files say, compared with the project files. Asked once, at the first stop. */
+	/** What the files say, compared with the project files. Asked once, at the first stop.
+	 *  Unseen documents come here only if no draft was noticed before. */
 	private async contentProblems(): Promise<{problems: Problem[]; texts: string}> {
 		const {texts, list} = await this.opened.unseen();
 		const [signatures, values] = await Promise.all([signatureProblems(this.task), valueProblems(this.task, this.numbers)]);

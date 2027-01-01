@@ -4,7 +4,7 @@
 Prints {"problems": [[item id, kind, problem], ...], "sizes": {target: bytes},
 "cover": counts}. The kinds are those of stop_check.ts, which sorts by them.
 A `write` item needs a finished file, an item to compute or answer needs the
-numbers of its evidence in the file. A constraint register is also compared with
+numbers of its evidence in the file, and an answer in a document its sentence. A constraint register is also compared with
 the project documents (register_cover.py).
 """
 import os
@@ -17,6 +17,8 @@ import register_cover
 PLACEHOLDER = re.compile(
     r"\b(TBD|TODO|lorem ipsum|FIXME|to be determined|INSERT .{0,20} HERE)\b|(?-i:\bPLACEHOLDER\b)"
     r"|[\[<{(]\s*placeholder|\bplaceholder (?:text|value|here)\b", re.I)
+DOCUMENT = re.compile(r"\.(docx|pdf|md|txt|html?)$", re.I)
+SENTENCE = 8  # words; evidence is cut at 200 characters, which the check allows for
 COUNT = re.compile(
     r"(?<![\w.])\d[\d,]*\s+(?:\w+\s+){0,2}?(?:rows?|lines?|entries|records?|items?|sheets?|tabs?|pages?|files?|columns?|tables?"
     r"|figures?|sections?|drawings?|entities|elements?)\b", re.I)
@@ -91,10 +93,23 @@ def check_write(item, target, path, name, workdir, since):
     return None
 
 
+def is_stated(sentence, text):
+    """Does the text hold the sentence? Most 4-word runs are enough: a dropped word is no fault."""
+    words, text = squash(sentence).split(), " %s " % squash(text)
+    runs = [" %s " % " ".join(words[i:i + 4]) for i in range(len(words) - 3)]
+    return sum(run in text for run in runs) >= 0.6 * len(runs)
+
+
 def check_value(item, target, path):
     evidence = str(item.get("evidence") or "").strip()
     if not evidence:
         return "values", "no evidence value given"
+    # An answer is a sentence of the document. Shorter evidence is a value or a place.
+    if item.get("kind") == "answer" and DOCUMENT.search(path) and len(squash(evidence).split()) >= SENTENCE:
+        text = common.text_of(path)
+        if text and not is_stated(evidence, text):
+            return "values", ("the sentence in its evidence is not in %s. State the decision there in one plain sentence, "
+                              "or copy the sentence that already decides it" % target)
     # "32 rows" counts something: the file need not say so.
     want = common.stated(COUNT.sub(" ", evidence))
     text = common.content_of(path) if want else ""

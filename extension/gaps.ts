@@ -4,7 +4,8 @@
  *
  * A memo that lost points did not say which records were missing from the project
  * folder, called results an excellent agreement without a criterion, and held a
- * reviewer's signature that nobody had given. This finds file names, not records
+ * reviewer's signature that nobody had given. In six later memos most lost points
+ * were facts the model knew and did not state, or conclusions it hedged. This finds file names, not records
  * described in words.
  */
 import {log, logFailure, runScript} from './bridge.ts';
@@ -15,6 +16,10 @@ const HABITS = `
 What the reader needs to be able to trust (when the task asks for a memo, review, report or reply):
 - Records that are missing: from the rules, plans and reports in the folder, note each record they call for (test sheets, calibrations, logs, approvals, attachments, later revisions). Search for each one. In the deliverable, name those that are not in the folder and say what cannot be confirmed without them.
 - Comparisons: give the size of every difference and the criterion it is judged by, with its source. Say what the comparison leaves open: which locations, times, cases or quantities were not compared, and where it is worst. Do not call an agreement good or excellent without a criterion.
+- Decisions: the request needs an answer to each question it asks or implies (accept or not, pay or not, who acts, by when, on what condition). Decide each one in one plain sentence near the top, with its value and its source. Something the reader must do is a requirement, not an option or a suggestion. Do not call a point a risk or a possibility when the sources settle it; if they do not, say what is missing and what holds until it arrives. Nothing later in the document, in a table or in an attachment may weaken or contradict the decision.
+- Facts that carry a decision stand in a full sentence in the deliverable, not only in your notes, a table label or an attachment. This includes a figure or document that you decided not to rely on: say so, and why.
+- Records that disagree (dates, revisions, values): name both, and say which one governs and why.
+- Changes: for every number or text of someone else's document that you change, know which instruction allows it. Leave what you were told to leave, and list what you did not change.
 - Findings: say which results, tables and conclusions each finding affects, all of them. Every finding needs an action that removes its cause, and every action must answer a finding.
 - Facts about how someone else's test or model was set up come from a file you can name. If no file says it, say that it is not stated.
 - Never sign, initial, approve or concur for another person. Leave the name, signature and date for them to fill in, marked as open.`;

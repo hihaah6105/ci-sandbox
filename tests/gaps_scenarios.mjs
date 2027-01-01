@@ -36,7 +36,11 @@ r = await sign('Signature: ____________\nSignature: pending\n| Signature | |\nTh
 ok('5 an open line is not', r === '', r);
 
 const h = await handOver(makeTask(base), rows);
-ok('6 unseen files come in one message, a table is cut and says so', h.given.length === 3 && /Short letter/.test(h.text) && /first 2500 of \d+ characters/.test(h.text) && h.text.length < 6000, h.text.length);
+ok('6 unseen files come in one message', h.given.length === 3 && /Short letter/.test(h.text), h.text.length);
+writeFileSync(`${NOTES}/text/d/long.pdf.txt`, 'word '.repeat(5000));
+const cut = await handOver(makeTask(base), [{path: 'd/long.pdf', bytes: 9, chars: 25000}]);
+ok('6c a long one is cut and says so', /first 15000 of 25000 characters/.test(cut.text) && cut.text.length < 17000, cut.text.length);
+rmSync(`${NOTES}/text/d/long.pdf.txt`);
 
 // A register inside an archive, when the checklist names only the archive.
 const packed = mkdtempSync(path.join(tmpdir(), 'ple-packed-'));
@@ -53,6 +57,17 @@ ok('6b "zip root" is not looked for as a heading', !/was not found/.test(r), r);
 for (const name of specs) rmSync(`${NOTES}/text/d/${name}.pdf.txt`);
 writeFileSync(NOTES + '/inventory.json', JSON.stringify(rows));
 rmSync(packed, {recursive: true, force: true});
+
+// A decision stands in the document, word for word, and not only in the checklist.
+writeFileSync(base + '/m.md', 'The change order is rejected because **clause 4.2** makes the contractor pay for the pump.\n' + 'Other text. '.repeat(60));
+const answer = async (evidence, o = {}) => JSON.stringify((await runScript(relay, 'check_items', {items: [{id: 'A1', kind: 'answer', target: 'm.md', status: 'done', evidence, ...o}], workdir: base, since: 0, reads: []})).problems);
+r = await answer('The change order is rejected because clause 4.2 makes the contractor pay for the pump.');
+ok('13 a deciding sentence that is in the document passes', r === '[]', r);
+r = await answer('The change order is rejected, because clause 4.2 makes the contractor pay for the new pump');
+ok('13a also with a word or comma changed', r === '[]', r);
+r = await answer('The owner must accept the tank before 3 May and pay the balance');
+ok('13b a decision that only the checklist holds is caught', /sentence in its evidence is not in/.test(r), r);
+ok('13c a value or a place is no sentence, and a compute item is not read as one', (await answer('first page')) === '[]' && (await answer('The owner must accept the tank before the spring and pay the balance', {kind: 'compute'})) === '[]');
 
 rmSync(base + '/m.md');
 

@@ -10,9 +10,11 @@
  *      before the first design.
  *   2. Any other file counts as opened only when its own words appeared in what a
  *      tool showed the model. A document can be ruled out only after that.
- *   3. What is still unseen when the first deliverable is written, and again at
- *      the first stop, is handed over in one message. One message costs one call;
- *      opening the files one by one cost a quarter of a run.
+ *   3. Documents still unseen when the first deliverable is written are handed
+ *      over in one message, once. One message costs one call; opening the files one
+ *      by one cost a quarter of a run. Asking again at the stop, and for tables and
+ *      data, took about 16 percent of the money of six runs and no graded item was
+ *      found that it helped, so both are gone.
  */
 import {NOTES_DIR, log, logFailure, projectFile, readText, runScript} from './bridge.ts';
 import type {FileRow} from './inventory.ts';
@@ -28,8 +30,6 @@ const SHOW_EACH = 40_000;
 const SHOW_ALL = 80_000;
 // Characters, for the message with unseen files.
 const HAND_FIRST = 15_000;
-const HAND_LATER = 6_000;
-const HAND_TABLE = 2_500;
 const HAND_ALL = 90_000;
 const HAND_LEAST = 1_000;
 const MAX_LISTED = 40;
@@ -209,13 +209,13 @@ export function openedText(rows: FileRow[]): string {
 }
 
 /** The text of files the model has not seen, for one message. Long files are cut and say so. */
-export async function handOver(task: Task, rows: FileRow[], later = false): Promise<{text: string; given: FileRow[]}> {
+export async function handOver(task: Task, rows: FileRow[]): Promise<{text: string; given: FileRow[]}> {
 	const given: FileRow[] = [];
 	const parts: string[] = [];
 	let total = 0;
 	for (const r of rows) {
 		if (!r.chars || total >= HAND_ALL) continue;
-		const most = Math.min(PROSE.test(r.path) ? (later ? HAND_LATER : HAND_FIRST) : HAND_TABLE, HAND_ALL - total);
+		const most = Math.min(HAND_FIRST, HAND_ALL - total);
 		const all = await readText(task.relay, textCopy(r.path)).catch(() => '');
 		if (!all.trim() || (most < HAND_LEAST && all.length > most)) continue;
 		const text = all.slice(0, most);
@@ -231,13 +231,12 @@ export async function handOver(task: Task, rows: FileRow[], later = false): Prom
 	};
 }
 
-/** Follows what the model has been shown, and asks for the rest, twice at most. */
+/** Follows what the model has been shown, and asks once for the documents it has not. */
 export class OpenedFiles {
 	/** Paths and commands of all tool calls so far. */
 	readonly log: string[] = [];
-	asked = 0;
+	asked = false;
 	private readonly task: Task;
-	private readonly given = new Set<string>();
 	private seenSoFar?: Seen;
 
 	constructor(task: Task) {
@@ -253,19 +252,18 @@ export class OpenedFiles {
 		if (this.task.settings.opened && text) this.seen.add(text);
 	}
 
-	/** The unseen files: the text of those that fit in one message, and the names of the rest. */
+	/** The unseen documents: the text of those that fit in one message, and the names of the rest. */
 	async unseen(): Promise<{texts: string; list: string}> {
 		const {settings, files, relay} = this.task;
-		if (!settings.opened || !files.length) return {texts: '', list: ''};
-		let rest = unopened(files, this.log, this.seen).filter((r) => !this.given.has(r.path));
+		if (!settings.opened || !files.length || this.asked) return {texts: '', list: ''};
+		let rest = unopened(files, this.log, this.seen).filter((r) => PROSE.test(r.path));
 		if (rest.length) rest = notRuledOut(rest, await readText(relay, SKIPPED).catch(() => ''), this.seen);
-		this.asked += 1;
-		log('PLE_OPENED', {ask: this.asked, files: files.length, unopened: rest.length});
+		this.asked = true;
+		log('PLE_OPENED', {files: files.length, unopened: rest.length});
 		if (!settings.handOver) return {texts: '', list: rest.length ? openedText(rest) : ''};
-		const {text, given} = await handOver(this.task, rest, this.asked > 1);
-		for (const r of given) this.given.add(r.path);
+		const {text, given} = await handOver(this.task, rest);
 		this.sawText(text);
-		rest = rest.filter((r) => !this.given.has(r.path));
+		rest = rest.filter((r) => !given.includes(r));
 		log('PLE_HAND', {files: given.length, chars: text.length});
 		return {texts: text, list: rest.length ? openedText(rest) : ''};
 	}

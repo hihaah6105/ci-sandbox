@@ -24,9 +24,9 @@ export interface Settings {
 	sendBacks: number;
 	/** Replies before the one reminder to write the checklist. */
 	remindAt: number;
-	/** Every project file is shown to the model or ruled out. */
+	/** Project documents the model was never shown are asked for, once. */
 	opened: boolean;
-	/** Unseen files are handed over in one message, not only named. */
+	/** Unseen documents are handed over in one message, not only named. */
 	handOver: boolean;
 	/** Where the values in the deliverables come from. */
 	valueSources: boolean;
