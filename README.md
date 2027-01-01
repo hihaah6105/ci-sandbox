@@ -52,7 +52,7 @@ files with the instruction, the project files, the tool log or each other.
 
 ## Parts and switches
 
-All parts but the improvement rounds are on by default. `PLE_...=off` turns one off, which is how the effect of
+All parts but the improvement rounds and `opened` are on by default. `PLE_...=off` turns one off, which is how the effect of
 each on score and cost is measured. The dev workflow does it with `parts_off`.
 
 | Name in `parts_off` | Variable | Code | What it does |
@@ -63,7 +63,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `gaps` | `PLE_GAPS` | `gaps.ts`, `absent_files.py`, `check_signatures.py` | Absent files; advice on decisions, missing records, comparisons and findings; a check that the model signs for nobody. |
 | `cases` | `PLE_CASES` | `gaps.ts` | Advice on the least favourable case of a design. |
 | `checklist` | `PLE_CHECKLIST` | `checklist.ts`, `stop_check.ts`, `check_items.py`, `register_cover.py`, `missing_outputs.py` | The model's checklist and all checks at the stop. The next six need it. |
-| `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks once for project documents whose text the model was never shown. |
+| `opened` | `PLE_OPENED` | `opened.ts`, `fingerprints.py` | Asks once for project documents whose text the model was never shown. Off unless `PLE_OPENED=on`. |
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those documents in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
@@ -74,7 +74,7 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `draft` | `PLE_DRAFT` | `write_check.ts`, `draft_status.py` | One reminder if no draft exists after a third of the time. |
 | `apps` | `PLE_APPS` | `harness.py` | Tells the model which live apps the task has. |
 | `wrap_up` | `PLE_WRAPUP` | `wrap_up.ts` | One notice when three quarters of the time or money is used, so that the checks and the final message still run. |
-| `resume` | `PLE_RESUME` | `resume.ts` | Carries on after a lost reply or a rate limit. |
+| `resume` | `PLE_RESUME` | `resume.ts` | Carries on after a lost reply or a rate limit, and spaces later calls to stay under the limit that the server named. |
 
 Numbers that can be set: `PLE_CHECKLIST_SENDBACKS` (2, and one more for a missing file), `PLE_CHECKLIST_REMIND_AT`
 (12 replies), `PLE_RESUME_MAX` (10), `PLE_RESUME_RATE_MAX` (40),
@@ -91,8 +91,8 @@ about $1 each; whether the solver then repairs them is not shown. On roof-deck-d
 work before any round used up the $4 limit. A round costs a third to a half of a further task,
 and no gain was seen, so the rounds are off by default.
 
-In six strictly read memos, asking for unopened files took about 16 percent of the agent's money and
-no graded item was found that it helped, so it now asks once and for documents only. Most lost
+In seven strictly read memos, asking for unopened files took about 16 to 20 percent of the agent's money
+and no graded item was found that it helped, so it is off by default. Short documents are in the prompt anyway. Most lost
 points were decisions that were hedged or known facts that were not stated. The advice on decisions
 and the check that an answer's sentence is in the document address this; their effect is not measured yet.
 

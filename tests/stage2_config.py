@@ -67,7 +67,7 @@ check("and refuses other modes and models", all(limit(**saved | bad)[0] == 1 for
 switches = set(re.findall(r"'(PLE_[A-Z_]+)'", (ROOT / "extension/settings.ts").read_text()))
 line, r = serve_line(parts_off="all")
 off = set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"}
-want = switches - {"PLE_KEEP_VERSIONS"} | {"PLE_APPS", "PLE_IMPROVE"}  # keeping versions changes nothing for the model
+want = switches - {"PLE_KEEP_VERSIONS"} | {"PLE_APPS", "PLE_IMPROVE", "PLE_OPENED"}  # keeping versions changes nothing for the model
 check("all = every part that settings.ts can switch off, and the note about apps", off == want, off ^ want)
 line, r = serve_line(parts_off="rules, cases")
 check("two parts off, the others untouched", set(re.findall(r"(PLE_\w+)=off", line)) - {"PLE_REQUIRE_PAID"} == {"PLE_SHOW_RULES", "PLE_CASES"}, line)

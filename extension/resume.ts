@@ -6,7 +6,9 @@
  * passing one, so a run ended there, with nothing written. This says that the last
  * reply was lost and asks the model to go on, with smaller writes, because long
  * tool calls are the ones that get cut. A rate limit is waited out as long as the
- * server asks, and does not count as a lost reply. A context that is too long is
+ * server asks, and does not count as a lost reply. Once the server has named its limit
+ * of input tokens a minute, later calls are spaced to stay under it: after a refused
+ * call the prompt cache was often gone, and a long prompt was paid for in full again. A context that is too long is
  * left to Pi, which compacts it.
  */
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
@@ -27,6 +29,7 @@ export function quotaStop(error: string): boolean {
 const RATE = /\b429\b|RESOURCE_EXHAUSTED|rate.?limit|too many requests/i;
 const BUSY = /\b(500|502|503|504|529)\b|UNAVAILABLE|overloaded|high demand/i;
 const FREE_TIER = /free.?tier/i;
+const MINUTE = 60_000;
 
 /** Milliseconds to wait before resuming: what the server asks, else a growing pause. */
 export function resumeWait(error: string, tries: number, baseMs: number): number {
@@ -37,6 +40,23 @@ export function resumeWait(error: string, tries: number, baseMs: number): number
 	return baseMs;
 }
 
+/** The input tokens a minute that a refusal names, 0 if it names none. */
+export function tokenLimit(error: string): number {
+	return Number(error.match(/input_token_count[^]{0,40}?limit:\s*(\d+)/)?.[1] ?? 0);
+}
+
+/** Milliseconds until a prompt as long as the last one fits under the limit for one minute. */
+export function spacing(calls: {at: number; tokens: number}[], limit: number, now: number): number {
+	const recent = calls.filter((c) => now - c.at < MINUTE);
+	let room = 0.95 * limit - (calls.at(-1)?.tokens ?? 0) - recent.reduce((sum, c) => sum + c.tokens, 0);
+	for (const call of recent) {
+		if (room >= 0) return 0;
+		room += call.tokens;
+		if (room >= 0) return call.at + MINUTE - now;
+	}
+	return 0;  // one prompt alone is over the limit: waiting does not help
+}
+
 export function registerResume(pi: ExtensionAPI, settings: Settings = readSettings()): void {
 	if (!settings.resume) return;
 	const {maxResumes, maxRateWaits, resumeWaitMs, requirePaid} = settings;
@@ -45,12 +65,24 @@ export function registerResume(pi: ExtensionAPI, settings: Settings = readSettin
 	let rateWaits = 0;
 	let busyInRow = 0;
 	let lastError = '';
+	let limit = 0;
+	const calls: {at: number; tokens: number}[] = [];
 
-	pi.on('turn_end', (event) => {
+	pi.on('turn_end', async (event) => {
 		const m = (event as {message?: any}).message;
 		if (m?.role !== 'assistant') return;
 		lastError = m.stopReason === 'error' ? String(m.errorMessage ?? 'unknown error') : '';
-		if (!lastError) busyInRow = 0;
+		if (lastError) {
+			limit = tokenLimit(lastError) || limit;
+			return;
+		}
+		busyInRow = 0;
+		const {input = 0, cacheRead = 0, cacheWrite = 0} = m.usage ?? {};
+		calls.push({at: Date.now(), tokens: input + cacheRead + cacheWrite});
+		const ms = limit ? spacing(calls, limit, Date.now()) : 0;
+		if (!ms || !Array.isArray(m.content) || !m.content.some((block: any) => block.type === 'toolCall')) return;
+		log('PLE_RESUME', {spaced_ms: ms, limit});
+		await sleep(ms);
 	});
 
 	pi.on('agent_before_settle', async (event) => {

@@ -10,11 +10,9 @@
  *      before the first design.
  *   2. Any other file counts as opened only when its own words appeared in what a
  *      tool showed the model. A document can be ruled out only after that.
- *   3. Documents still unseen when the first deliverable is written are handed
- *      over in one message, once. One message costs one call; opening the files one
- *      by one cost a quarter of a run. Asking again at the stop, and for tables and
- *      data, took about 16 percent of the money of six runs and no graded item was
- *      found that it helped, so both are gone.
+ *   3. Only with PLE_OPENED=on: documents still unseen when the first deliverable is
+ *      written are handed over in one message, once. In seven runs this took 16 to 20
+ *      percent of the money, and no graded item was found that it helped.
  */
 import {NOTES_DIR, log, logFailure, projectFile, readText, runScript} from './bridge.ts';
 import type {FileRow} from './inventory.ts';

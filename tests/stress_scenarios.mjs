@@ -7,7 +7,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {registerInventory} from '../extension/inventory.ts';
-import {quotaStop, registerResume, resumeWait} from '../extension/resume.ts';
+import {quotaStop, registerResume, resumeWait, spacing, tokenLimit} from '../extension/resume.ts';
 import {readSettings} from '../extension/settings.ts';
 import {registerStopCheck} from '../extension/stop_check.ts';
 import {requiredOutputs} from '../extension/task.ts';
@@ -262,6 +262,9 @@ ok('D3 a retry delay over 10 minutes stops resuming', quotaStop('{"code":429,"de
   const E429 = '{"code":429,"message":"exceeded your current quota, limit: 250000, Free Tier","details":[{"retryDelay":"52s"}]}';
   ok('D4 waits as long as the server asks', resumeWait(E429, 1, 5000) === 53000 && resumeWait('429 Please retry in 16.4s.', 1, 5000) === 17400);
   ok('D5 busy errors back off, up to a minute', resumeWait('503 high demand', 1, 5000) === 5000 && resumeWait('503 high demand', 3, 5000) === 20000 && resumeWait('503 high demand', 9, 5000) === 60000);
+  ok('D5a the limit that a refusal names is read, a request limit is not taken for one', tokenLimit('429 Quota exceeded for metric: x/generate_content_paid_tier_input_token_count, limit: 2000000, model: m') === 2e6 && tokenLimit('429 Quota exceeded for metric: x/generate_requests, limit: 60') === 0);
+  const calls = [0, 10, 20, 30].map((s) => ({at: s * 1000, tokens: 400_000}));
+  ok('D5b a call waits until enough of the last minute has passed, and only then', spacing(calls, 2e6, 31_000) === 29_000 && spacing(calls, 4e6, 31_000) === 0 && spacing(calls, 2e6, 61_000) === 0 && spacing([{at: 0, tokens: 3e6}], 2e6, 1000) === 0, [spacing(calls, 2e6, 31_000), spacing(calls, 2e6, 61_000)]);
   ok('D6 a cut-off reply keeps the short pause', resumeWait('Incomplete JSON segment at the end', 4, 5000) === 5000);
   const play = async (env, error, times) => {
     const {h, pi} = mkpi();

@@ -24,7 +24,7 @@ export interface Settings {
 	sendBacks: number;
 	/** Replies before the one reminder to write the checklist. */
 	remindAt: number;
-	/** Project documents the model was never shown are asked for, once. */
+	/** Project documents the model was never shown are asked for, once. Off unless asked for: see README. */
 	opened: boolean;
 	/** Unseen documents are handed over in one message, not only named. */
 	handOver: boolean;
@@ -80,7 +80,7 @@ export function readSettings(env: Env = process.env): Settings {
 		checklist: on('PLE_CHECKLIST'),
 		sendBacks: count(env.PLE_CHECKLIST_SENDBACKS, 2),
 		remindAt: count(env.PLE_CHECKLIST_REMIND_AT, 12),
-		opened: on('PLE_OPENED'),
+		opened: env.PLE_OPENED === 'on',
 		handOver: on('PLE_HAND'),
 		valueSources: on('PLE_TRACE'),
 		consistency: on('PLE_CONSIST'),
