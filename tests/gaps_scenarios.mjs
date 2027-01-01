@@ -1,5 +1,6 @@
 // Missing files and signatures (gaps.ts), and handing over unseen files (opened.ts).
 // Run from the repo root:  node --experimental-strip-types tests/gaps_scenarios.mjs
+import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -36,6 +37,22 @@ ok('5 an open line is not', r === '', r);
 
 const h = await handOver(makeTask(base), rows);
 ok('6 unseen files come in one message, a table is cut and says so', h.given.length === 3 && /Short letter/.test(h.text) && /first 2500 of \d+ characters/.test(h.text) && h.text.length < 6000, h.text.length);
+
+// A register inside an archive, when the checklist names only the archive.
+const packed = mkdtempSync(path.join(tmpdir(), 'ple-packed-'));
+const specs = ['SI-01_pumps', 'SI-02_pipes', 'SI-03_valves', 'SI-04_tanks'];
+for (const name of specs) writeFileSync(`${NOTES}/text/d/${name}.pdf.txt`, `The load shall not exceed 7${specs.indexOf(name)} kN.`);
+writeFileSync(NOTES + '/inventory.json', JSON.stringify([...rows, ...specs.map((name) => ({path: `d/${name}.pdf`}))]));
+execFileSync('python3', ['-c', `import zipfile
+z = zipfile.ZipFile("submission.zip", "w")
+z.writestr("constraint_register.csv", "id,document,clause,value\\nR1,SI-01,1,70 kN\\nR2,Plan,1,30\\n" + "R3,Plan,2,text\\n" * 30)`], {cwd: packed});
+const packedItem = {id: 'C1', kind: 'write', quote: 'Hand in submission.zip.', target: 'submission.zip', where: 'zip root', status: 'done', evidence: 'submission.zip'};
+r = JSON.stringify(await runScript(relay, 'check_items', {items: [packedItem], workdir: packed, since: 0, reads: []}));
+ok('6a a register inside an archive is compared with the documents', /cites only \d of the \d project documents/.test(r), r);
+ok('6b "zip root" is not looked for as a heading', !/was not found/.test(r), r);
+for (const name of specs) rmSync(`${NOTES}/text/d/${name}.pdf.txt`);
+writeFileSync(NOTES + '/inventory.json', JSON.stringify(rows));
+rmSync(packed, {recursive: true, force: true});
 
 rmSync(base + '/m.md');
 

@@ -60,7 +60,7 @@ def label_to_find(where):
     """A short sheet, section or column label; "" for a file name or a phrase."""
     where = where.strip().lower()
     vague = (re.search(r"\.[a-z0-9]{2,4}\b|/", where) or len(where.split()) > 5
-             or re.search(r"\b(full|whole|entire|all|document|file|throughout|various|multiple)\b", where))
+             or re.search(r"\b(full|whole|entire|all|document|file|throughout|various|multiple|root|archive|zip|package|folder)\b", where))
     return "" if vague else where
 
 
@@ -109,6 +109,14 @@ def check_value(item, target, path):
     return "values", "none of the numbers in its evidence (%s) appear in %s" % (evidence[:80], target)
 
 
+def registers_in(target, path):
+    """The register a target is, or the registers in the archive that it is."""
+    if "register" in target.lower():
+        return [path]
+    members = common.unpack(path) if path.lower().endswith(".zip") else []
+    return [copy for name, copy in members or [] if "register" in os.path.basename(name).lower()]
+
+
 def check(item, target, workdir, since, reads):
     """(bytes of the file, counts of the register, (kind, problem) or None)."""
     path, name, problem = locate(target, workdir)
@@ -120,8 +128,9 @@ def check(item, target, workdir, since, reads):
     if item.get("kind") != "write":
         return size, None, check_value(item, target, path)
     problem = check_write(item, target, path, name, workdir, since)
-    if not problem and "register" in target.lower():
-        cover, gap = register_cover.check(common.text_of(path), reads)
+    registers = [] if problem else registers_in(target, path)
+    if registers:
+        cover, gap = register_cover.check("\n".join(map(common.text_of, registers)), reads)
         problem = ("sources", gap) if gap else None
     return size, cover, problem
 

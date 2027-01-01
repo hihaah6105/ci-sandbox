@@ -67,7 +67,6 @@ each on score and cost is measured. The dev workflow does it with `parts_off`.
 | `handover` | `PLE_HAND` | `opened.ts` | Gives the text of those files in one message instead of their names. |
 | `values` | `PLE_TRACE` | `value_sources.ts`, `check_values.py` | Values credited to a document although only a draft holds them, or typed without any source. |
 | `consistency` | `PLE_CONSIST` | `consistency.ts`, `check_consistency.py` | Contradictions between the deliverables. |
-| `citations` | `PLE_CITE` | `citations.ts`, `check_citations.py` | Hints, given only when the work goes back for another reason: sentences of the project's own documents without a register row, and clause numbers that a document's text lacks. The comparison that counts is in the inspection round, where the inspector's own list of rules is held against the register. |
 | `improve` | `PLE_IMPROVE` | `improve.ts`, `versions.py`, `recheck.py`, `layout.py`, `spoil.py` | The improvement rounds. Needs `checklist`. Off unless `PLE_IMPROVE=on`. |
 | `blind` | `PLE_BLIND` | `improve.ts` | Keeps the results and the maker's notes closed to the inspector until its check is written. Off, it may see them: this measures what the blindness is worth. |
 | `final` | `PLE_FINAL` | `stop_check.ts` | The last reply for the reader. |
@@ -118,6 +117,10 @@ script that the model writes for itself, and a check of rows against the limits
 they state. The first three cost more
 and changed no graded item: the model filled the ledger in to please the check, and wrote tests that it passed.
 The last one never found a real fault in seven development runs.
+Three checks for gaps in a requirements register also went: binding sentences without a row, clause
+numbers that the document lacks, and values that the scripts use and no row lists. On saved designs the first
+two gave only false alarms, and the third found 1 of 18 missed values. One line of advice in the working
+method stands in their place.
 They are in the history of this repository.
 
 The reviewer's single revision fixed 18 graded values and broke 13. The improvement
@@ -140,7 +143,7 @@ node --experimental-strip-types tests/robustness_scenarios.mjs
 | `robustness_scenarios.mjs` | Odd and broken files, lost connections, every kind of deliverable |
 | `stress_scenarios.mjs` | A messy project folder made by `make_messy_task.py` |
 | `smoke_extensions.mjs` | Every hook once |
-| `opened_`, `value_`, `gaps_`, `consistency_`, `citation_scenarios.mjs` | One part each |
+| `opened_`, `value_`, `gaps_`, `consistency_scenarios.mjs` | One part each |
 | `improve_scenarios.mjs`, `rounds_grading.py` | The improvement rounds, and grading each of them |
 | `whole_run.py` | The real harness and Pi with a scripted model |
 | `convert_cases.py`, `picture_reaches_model.py` | File types, and pictures up to the model |

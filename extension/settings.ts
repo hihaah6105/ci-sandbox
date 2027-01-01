@@ -32,8 +32,6 @@ export interface Settings {
 	valueSources: boolean;
 	/** Contradictions between the deliverables. */
 	consistency: boolean;
-	/** Rules that the requirements register does not cite, and clauses that do not exist. */
-	citations: boolean;
 	/** A last reply written for the reader. */
 	finalMessage: boolean;
 	/** Faults reported right after a file is written. */
@@ -86,7 +84,6 @@ export function readSettings(env: Env = process.env): Settings {
 		handOver: on('PLE_HAND'),
 		valueSources: on('PLE_TRACE'),
 		consistency: on('PLE_CONSIST'),
-		citations: on('PLE_CITE'),
 		finalMessage: on('PLE_FINAL'),
 		writeCheck: on('PLE_WRITECHECK'),
 		draftReminder: on('PLE_DRAFT'),
