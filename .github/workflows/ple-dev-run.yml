@@ -45,7 +45,8 @@ on:
           submission.nim-kimi.yaml (Kimi K3.1 Pro) and submission.nim-glm53.yaml (GLM-5.3 Flash) are free on NVIDIA (need the
           NIM_API_KEY secret). submission.modal-gemma.yaml (Gemma 4 26B, an allowed
           model) runs on your own server: Lightning (lightning_gemma/start.sh) or Modal
-          (needs MODAL_GEMMA_URL and MODAL_GEMMA_KEY). submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
+          (needs MODAL_GEMMA_URL and MODAL_GEMMA_KEY). submission.modal-qwen.yaml (Qwen 3.6 on Modal) needs
+          MODAL_QWEN_URL and MODAL_QWEN_KEY. submission.haiku.yaml SPENDS ANTHROPIC CREDITS.
           submission.helium.yaml (PAID, Gemini Helium, for tests and dev artifacts) and
           submission.stage2.yaml (PAID, Gemini 4 Neon, the Stage 2 entry) run the entry as committed, so
           their artifacts can be submitted, unless parts_off changes the entry.
@@ -63,8 +64,15 @@ on:
           - submission.nim-kimi.yaml
           - submission.nim-glm53.yaml
           - submission.modal-gemma.yaml
+          - submission.modal-qwen.yaml
           - submission.haiku.yaml
           - submission.opus.yaml
+      server:
+        description: 'submission.modal-qwen.yaml only. Which of the three Qwen servers to use. Runs that overlap need different ones.'
+        required: false
+        default: 'a'
+        type: choice
+        options: [a, b, c]
       max_steps:
         description: 'Hard cap on agent steps = model requests. OpenRouter free allows 20/min and 50/day (1,000 after a one-off $10). Use 12 for a plumbing test; 160 for a real run.'
         required: true
@@ -282,7 +290,8 @@ jobs:
 
       - name: Choose the model config
         env:
-          MODAL_GEMMA_URL: ${{ secrets.MODAL_GEMMA_URL }}
+          MODAL_URL: ${{ inputs.config == 'submission.modal-qwen.yaml' && secrets.MODAL_QWEN_URL || secrets.MODAL_GEMMA_URL }}
+          QWEN_SERVER: ${{ inputs.server || 'a' }}
           PARTS_OFF: ${{ inputs.parts_off }}
         run: |
           cd "$GITHUB_WORKSPACE/entry"
@@ -349,6 +358,8 @@ jobs:
           # Self-hosted Gemma (modal_gemma/ple_gemma.py) has a 98,304-token server
           # context; Pi must compact before that, leaving room for a 16K reply.
           ctxwin = 60000 if "modal" in config else 0  # fits a 64K-context server (Lightning T4 or Modal L4)
+          if "qwen" in config:
+            ctxwin = 90000  # modal_qwen/ple_qwen.py serves 98,304
           p = "submission.yaml"
           s = io.open(p, encoding="utf8").read()
           m = re.search(r"^serve:\s*(.+)$", s, re.M)
@@ -363,9 +374,14 @@ jobs:
           ) + s[m.end(1):]
           if "modal" in config:
             import os
-            url = os.environ.get("MODAL_GEMMA_URL", "").strip().rstrip("/")
+            url = os.environ.get("MODAL_URL", "").strip().rstrip("/")
             if not url.startswith("https://"):
-              sys.exit("::error::MODAL_GEMMA_URL secret is missing or not an https address")
+              sys.exit("::error::the secret with the server's address is missing or not an https address")
+            if "qwen" in config:
+              # The secret holds the address of server a; b and c differ in one letter.
+              url, found = re.subn(r"-serve-[abc](?=\.modal\.run(/v1)?$)", "-serve-" + os.environ["QWEN_SERVER"], url)
+              if not found:
+                sys.exit("::error::MODAL_QWEN_URL must end in -serve-a.modal.run")
             if not url.endswith("/v1"):
               url += "/v1"
             s = re.sub(r"^model_base_url:.*$", "model_base_url: " + url, s, flags=re.M)
@@ -416,28 +432,29 @@ jobs:
       # Modal starts the GPU on the first request and loads a 17 GB model
       # (a few minutes). Wake it here, so the task's first call does not time
       # out, and turn a bad key or address into a quick failure.
-      - name: Wake the Gemma server (Lightning or Modal)
-        if: inputs.config == 'submission.modal-gemma.yaml'
+      - name: Wake our own model server (Lightning or Modal)
+        if: startsWith(inputs.config, 'submission.modal-')
         env:
-          MODAL_GEMMA_KEY: ${{ secrets.MODAL_GEMMA_KEY }}
+          SERVER_KEY: ${{ inputs.config == 'submission.modal-qwen.yaml' && secrets.MODAL_QWEN_KEY || secrets.MODAL_GEMMA_KEY }}
         run: |
           BASE=$(grep -E '^model_base_url:' entry/submission.yaml | sed 's|^model_base_url: *||')
+          MODEL=$(grep -E '^model_api:' entry/submission.yaml | sed 's|.*/||')
           # A pasted secret can carry a stray space or line break; drop them.
           # The fingerprint (first 8 hex of its SHA-256) lets us compare with
           # the server's key file without showing the key.
-          RAW_LEN=${#MODAL_GEMMA_KEY}
-          MODAL_GEMMA_KEY=$(printf %s "$MODAL_GEMMA_KEY" | tr -d '[:space:]')
-          echo "key: ${RAW_LEN} characters as saved, ${#MODAL_GEMMA_KEY} after trimming, fingerprint $(printf %s "$MODAL_GEMMA_KEY" | sha256sum | cut -c1-8)"
+          RAW_LEN=${#SERVER_KEY}
+          SERVER_KEY=$(printf %s "$SERVER_KEY" | tr -d '[:space:]')
+          echo "key: ${RAW_LEN} characters as saved, ${#SERVER_KEY} after trimming, fingerprint $(printf %s "$SERVER_KEY" | sha256sum | cut -c1-8)"
           for try in $(seq 1 12); do
             code=$(curl -sS -m 300 -o /tmp/probe.json -w '%{http_code}' "$BASE/chat/completions" \
-              -H 'content-type: application/json' -H "authorization: Bearer $MODAL_GEMMA_KEY" \
-              --data '{"model":"gemma-4-26b","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}') || code=000
+              -H 'content-type: application/json' -H "authorization: Bearer $SERVER_KEY" \
+              --data "{\"model\":\"$MODEL\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}") || code=000
             echo "wake try $try: HTTP $code"
             case "$code" in
               200) exit 0 ;;
-              401) echo "::error::the Gemma server refused the key - MODAL_GEMMA_KEY must equal the server's key (Lightning: ~/gemma/api_key.txt; Modal: LLAMA_API_KEY in the secret ple-gemma)"; exit 1 ;;
+              401) echo "::error::the server refused the key - the GitHub secret must equal the server's key (Lightning: ~/gemma/api_key.txt; Modal: LLAMA_API_KEY in the secret ple-gemma or ple-qwen)"; exit 1 ;;
               403) echo "::error::HTTP 403 before the key was checked - something in front of the server (e.g. Lightning's port link) blocked GitHub; use the Cloudflare tunnel address"; exit 1 ;;
-              404) echo "::error::no server at MODAL_GEMMA_URL - run modal deploy and copy the address it prints"; exit 1 ;;
+              404) echo "::error::no server at the saved address - run modal deploy and copy the address it prints"; exit 1 ;;
               *) sleep 30 ;;
             esac
           done
@@ -471,7 +488,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Rename this to whatever your submission.yaml expects, e.g.
           # OPENROUTER_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY.
-          MODEL_API_KEY: ${{ startsWith(inputs.config, 'submission.nim') && secrets.NIM_API_KEY || (inputs.config == 'submission.modal-gemma.yaml' && secrets.MODAL_GEMMA_KEY || secrets.MODEL_API_KEY) }}
+          MODEL_API_KEY: ${{ startsWith(inputs.config, 'submission.nim') && secrets.NIM_API_KEY || (inputs.config == 'submission.modal-gemma.yaml' && secrets.MODAL_GEMMA_KEY || inputs.config == 'submission.modal-qwen.yaml' && secrets.MODAL_QWEN_KEY || secrets.MODEL_API_KEY) }}
           # A gemini/<model> entry (the Pi starter comparison) makes the kit read
           # its key from GEMINI_API_KEY. Same AI Studio key as MODEL_API_KEY.
           GEMINI_API_KEY: ${{ secrets.MODEL_API_KEY }}
@@ -490,7 +507,7 @@ jobs:
           # An open-weight judge on our own server (PLE FAQ: "a local
           # open-weight judge" is allowed). The kit lets the grader reach only
           # the judge's host, so this host is allowed automatically.
-          if [ "${{ inputs.config }}" = "submission.modal-gemma.yaml" ]; then
+          if [[ "${{ inputs.config }}" = submission.modal-* ]]; then
             export MODEL_API_KEY=$(printf %s "$MODEL_API_KEY" | tr -d '[:space:]')
           fi
           if [ "${{ inputs.judge }}" = "self-hosted-gemma" ]; then

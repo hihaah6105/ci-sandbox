@@ -1,0 +1,11 @@
+# Dev only, never a submission: Qwen is not a google-cloud/<id> model. The same harness
+# as submission.helium.yaml on another model family, served by modal_qwen/ple_qwen.py.
+# The workflow fills in the address (secret MODAL_QWEN_URL) and sends MODAL_QWEN_KEY.
+name: pi-evidence-harness-qwen
+model_api: openai-compatible/qwen3.6-35b-a3b
+model_base_url: https://set-by-workflow.invalid/v1
+install: >-
+  npm ci --prefix {src} --no-fund --no-audit
+  && uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
