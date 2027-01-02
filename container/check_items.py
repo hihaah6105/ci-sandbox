@@ -89,7 +89,9 @@ def check_write(item, target, path, name, workdir, since):
         return "complete", "target file %s %s" % (target, thin)
     label = label_to_find(str(item.get("where") or ""))
     if label and text and squash(label) not in squash(common.content_of(path)):
-        return "values", "'%s' was not found in %s" % (item.get("where"), target)
+        # A page or a description of a place is no heading: wrong in two of two send-backs.
+        heading = re.match(r"(section|sheet|tab|table|column|appendix)\b", label) and "page" not in label
+        return "values" if heading else "wording", "'%s' was not found in %s" % (item.get("where"), target)
     return None
 
 
@@ -108,7 +110,7 @@ def check_value(item, target, path):
     if item.get("kind") == "answer" and DOCUMENT.search(path) and len(squash(evidence).split()) >= SENTENCE:
         text = common.text_of(path)
         if text and not is_stated(evidence, text):
-            return "values", ("the sentence in its evidence is not in %s. State the decision there in one plain sentence, "
+            return "wording", ("the sentence in its evidence is not in %s. State the decision there in one plain sentence, "
                               "or copy the sentence that already decides it" % target)
     # "32 rows" counts something: the file need not say so.
     want = common.stated(COUNT.sub(" ", evidence))
@@ -132,12 +134,28 @@ def registers_in(target, path):
     return [copy for name, copy in members or [] if "register" in os.path.basename(name).lower()]
 
 
+def renamed(target, workdir, since):
+    """A new file of the same type that the run made under another name, for a target that does not exist."""
+    ext = os.path.splitext(target.partition("::")[0])[1].lower()
+    if find(target.partition("::")[0].strip(), workdir):
+        return ""  # it exists and is empty
+    for root, files in common.walk(workdir, 6):
+        for f in files:
+            path = os.path.join(root, f)
+            if f.lower().endswith(ext) and os.path.getmtime(path) >= since and os.path.getsize(path) and not is_project_file(path, workdir):
+                return os.path.relpath(path, workdir)
+    return ""
+
+
 def check(item, target, workdir, since, reads):
     """(bytes of the file, counts of the register, (kind, problem) or None)."""
     path, name, problem = locate(target, workdir)
     if problem:
         # "the memo" or "Section 3" describes a place and names no file.
         vague = problem[0] == "exists" and not re.search(r"\.\w{2,5}(::|$)", target)
+        other = "" if vague or problem[0] != "exists" else renamed(target, workdir, since)
+        if other:
+            return None, None, ("wording", "%s. Is it %s now? Then correct the target" % (problem[1], other))
         return None, None, ("wording", problem[1]) if vague else problem
     size, cover = os.path.getsize(path), None
     if item.get("kind") != "write":

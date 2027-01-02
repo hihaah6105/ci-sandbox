@@ -69,6 +69,13 @@ r = await answer('The owner must accept the tank before 3 May and pay the balanc
 ok('13b a decision that only the checklist holds is caught', /sentence in its evidence is not in/.test(r), r);
 ok('13c a value or a place is no sentence, and a compute item is not read as one', (await answer('first page')) === '[]' && (await answer('The owner must accept the tank before the spring and pay the balance', {kind: 'compute'})) === '[]');
 
+// A file under another name is a wrong entry in the checklist, not a missing file; nothing like it is.
+const gone = async (target) => JSON.stringify((await runScript(relay, 'check_items', {items: [{id: 'W1', kind: 'write', target, status: 'done', evidence: 'x'}], workdir: base, since: 0, reads: []})).problems);
+r = await gone('old_name.md');
+ok('14 a renamed deliverable is only a hint', /"wording"/.test(r) && /Is it m\.md now/.test(r), r);
+r = await gone('report.docx');
+ok('14a a file that was never written still counts as missing', /"exists"/.test(r), r);
+
 rmSync(base + '/m.md');
 
 const begin = async (prompt, env = {}) => {
